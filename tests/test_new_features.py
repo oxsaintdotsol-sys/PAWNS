@@ -25,6 +25,8 @@ from pawnstrading_bot import (
     admin_confirm_terminate,
     admin_set_naira_rate,
     admin_bingx_review,
+    admin_review,
+    admin_withdraw_review,
     get_service_payment_info,
     receive_bingx_uid,
     receive_investor_withdraw,
@@ -1412,6 +1414,203 @@ class TestNewFeatures(unittest.TestCase):
             loop.run_until_complete(receive_bingx_uid(msg_update, self.context))
             doc_after_uid = loop.run_until_complete(self.db.users.find_one({"telegram_id": new_user_id}))
             self.assertEqual(doc_after_uid.get("bingx_uid"), "BINGX123456")
+        finally:
+            loop.close()
+
+    def test_solution_a_broadcast_admin_messages_on_payment_decision(self):
+        """When an admin approves or rejects a payment, all admin DMs are updated and buttons removed."""
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        try:
+            admin1_id = self.settings.admin_chat_ids[0]
+            admin2_id = self.settings.admin_chat_ids[1]
+            reference = "BM-20261102-SOLA"
+            user_id = 991122
+
+            # 1. Create a submission with admin_messages pre-tracked for two admins
+            sub_doc = {
+                "reference": reference,
+                "telegram_id": user_id,
+                "telegram_username": "solatest",
+                "full_name": "Sola User",
+                "service": "crypto",
+                "service_name": "PAWNS Crypto Futures",
+                "amount": "40",
+                "currency": "USD",
+                "payment_status": "PENDING",
+                "admin_messages": [
+                    {"chat_id": admin1_id, "message_id": 101, "is_caption": False},
+                    {"chat_id": admin2_id, "message_id": 202, "is_caption": False},
+                ],
+                "created_at": utc_now(),
+            }
+            loop.run_until_complete(self.db.submissions.insert_one(sub_doc))
+
+            self.context.bot.edit_message_text = AsyncMock()
+
+            # 2. Admin 1 rejects the payment
+            reject_update = MagicMock()
+            reject_update.effective_user.id = admin1_id
+            reject_update.effective_user.full_name = "Admin One"
+            reject_update.callback_query = MagicMock()
+            reject_update.callback_query.data = f"admin:reject:{reference}"
+            reject_update.callback_query.answer = AsyncMock()
+            reject_update.callback_query.message = MagicMock()
+            reject_update.callback_query.message.message_id = 101
+            reject_update.callback_query.message.edit_text = AsyncMock()
+
+            loop.run_until_complete(admin_review(reject_update, self.context))
+
+            # Verify broadcast edited both admin1 and admin2 messages
+            called_targets = {
+                (call[1]["chat_id"], call[1]["message_id"])
+                for call in self.context.bot.edit_message_text.call_args_list
+            }
+            self.assertIn((admin1_id, 101), called_targets)
+            self.assertIn((admin2_id, 202), called_targets)
+
+            # 3. If Admin 2 tries to reject or verify now, it is blocked by atomic filter
+            admin2_update = MagicMock()
+            admin2_update.effective_user.id = admin2_id
+            admin2_update.callback_query = MagicMock()
+            admin2_update.callback_query.data = f"admin:reject:{reference}"
+            admin2_update.callback_query.answer = AsyncMock()
+
+            loop.run_until_complete(admin_review(admin2_update, self.context))
+            admin2_update.callback_query.answer.assert_called_with("No change made. Current status: REJECTED", show_alert=True)
+        finally:
+            loop.close()
+
+    def test_solution_a_broadcast_bingx_uid_decision(self):
+        """When an admin approves or rejects a BingX UID, all admin messages are updated and second decision blocked."""
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        try:
+            admin1_id = self.settings.admin_chat_ids[0]
+            admin2_id = self.settings.admin_chat_ids[1]
+            user_id = 776655
+            raw_uid = "99881122"
+
+            # Mock send_message to return distinct message IDs for dispatch
+            msg1 = MagicMock()
+            msg1.message_id = 301
+            msg2 = MagicMock()
+            msg2.message_id = 302
+            self.context.bot.send_message = AsyncMock(side_effect=[msg1, msg2, MagicMock()])
+            self.context.bot.edit_message_text = AsyncMock()
+
+            # Submit UID
+            user = MagicMock()
+            user.id = user_id
+            user.username = "bingx_tester"
+            user.full_name = "BingX Tester"
+            msg_update = MagicMock()
+            msg_update.effective_user = user
+            msg = MagicMock()
+            msg.text = raw_uid
+            msg.reply_text = AsyncMock()
+            msg_update.effective_message = msg
+
+            loop.run_until_complete(receive_bingx_uid(msg_update, self.context))
+
+            # Verify admin_messages was saved
+            verif = loop.run_until_complete(self.db.bingx_verifications.find_one({"telegram_id": user_id, "uid": raw_uid}))
+            self.assertIsNotNone(verif)
+            self.assertEqual(len(verif["admin_messages"]), 2)
+
+            # Admin 1 approves UID
+            approve_update = MagicMock()
+            approve_update.effective_user.id = admin1_id
+            approve_update.effective_user.full_name = "Admin One"
+            approve_update.callback_query = MagicMock()
+            approve_update.callback_query.data = f"admin:bingx_approve:{user_id}:{raw_uid}"
+            approve_update.callback_query.answer = AsyncMock()
+            approve_update.callback_query.message = MagicMock()
+            approve_update.callback_query.message.text_html = "🆔 <b>NEW BINGX UID VERIFICATION REQUEST</b>"
+
+            loop.run_until_complete(admin_bingx_review(approve_update, self.context))
+
+            # Verify broadcast edited both admin messages
+            called_targets = {
+                (call[1]["chat_id"], call[1]["message_id"])
+                for call in self.context.bot.edit_message_text.call_args_list
+            }
+            self.assertIn((admin1_id, 301), called_targets)
+            self.assertIn((admin2_id, 302), called_targets)
+
+            # Admin 2 tries to reject afterwards -> blocked atomically
+            admin2_update = MagicMock()
+            admin2_update.effective_user.id = admin2_id
+            admin2_update.callback_query = MagicMock()
+            admin2_update.callback_query.data = f"admin:bingx_reject:{user_id}:{raw_uid}"
+            admin2_update.callback_query.answer = AsyncMock()
+
+            loop.run_until_complete(admin_bingx_review(admin2_update, self.context))
+            admin2_update.callback_query.answer.assert_called_with("No change made. Current status: APPROVED", show_alert=True)
+        finally:
+            loop.close()
+
+    def test_solution_a_broadcast_withdrawal_decision(self):
+        """When an admin reviews a withdrawal, all admin messages are updated and second decision blocked."""
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        try:
+            admin1_id = self.settings.admin_chat_ids[0]
+            admin2_id = self.settings.admin_chat_ids[1]
+            user_id = 665544
+            ref = "WTH-20261102-TEST"
+
+            # Pre-populate withdrawal with admin_messages
+            wth_doc = {
+                "reference": ref,
+                "telegram_id": user_id,
+                "telegram_username": "wth_tester",
+                "full_name": "Withdraw Tester",
+                "destination_wallet": "TGJTYkkXpPg8Mi2jYLWFxx4YWSoVTY3tUs",
+                "amount": "150",
+                "currency": "USDT",
+                "network": "TRC20 / TRON",
+                "status": "pending",
+                "admin_messages": [
+                    {"chat_id": admin1_id, "message_id": 401, "is_caption": False},
+                    {"chat_id": admin2_id, "message_id": 402, "is_caption": False},
+                ],
+                "created_at": utc_now(),
+            }
+            loop.run_until_complete(self.db.withdrawals.insert_one(wth_doc))
+
+            self.context.bot.edit_message_text = AsyncMock()
+            self.context.bot.send_message = AsyncMock()
+
+            # Admin 1 approves withdrawal
+            approve_update = MagicMock()
+            approve_update.effective_user.id = admin1_id
+            approve_update.effective_user.full_name = "Admin One"
+            approve_update.callback_query = MagicMock()
+            approve_update.callback_query.data = f"admin:withdraw_approve:{ref}"
+            approve_update.callback_query.answer = AsyncMock()
+            approve_update.callback_query.message = MagicMock()
+            approve_update.callback_query.message.text_html = "💸 <b>NEW WITHDRAWAL REQUEST</b>"
+
+            loop.run_until_complete(admin_withdraw_review(approve_update, self.context))
+
+            # Verify broadcast edited both admin messages
+            called_targets = {
+                (call[1]["chat_id"], call[1]["message_id"])
+                for call in self.context.bot.edit_message_text.call_args_list
+            }
+            self.assertIn((admin1_id, 401), called_targets)
+            self.assertIn((admin2_id, 402), called_targets)
+
+            # Admin 2 tries to reject afterwards -> blocked atomically
+            admin2_update = MagicMock()
+            admin2_update.effective_user.id = admin2_id
+            admin2_update.callback_query = MagicMock()
+            admin2_update.callback_query.data = f"admin:withdraw_reject:{ref}"
+            admin2_update.callback_query.answer = AsyncMock()
+
+            loop.run_until_complete(admin_withdraw_review(admin2_update, self.context))
+            admin2_update.callback_query.answer.assert_called_with("No change made. Current status: COMPLETED", show_alert=True)
         finally:
             loop.close()
 

@@ -34,6 +34,7 @@ import copy
 import hashlib
 import hmac
 import html
+import inspect
 import logging
 import os
 import re
@@ -2868,25 +2869,77 @@ async def edit_admin_review_message(
         LOGGER.warning("Could not edit admin review message: %s", exc)
 
 
+async def broadcast_admin_review_update(
+    context: ContextTypes.DEFAULT_TYPE,
+    admin_messages: list[dict[str, Any]],
+    text: str,
+    reply_markup: InlineKeyboardMarkup | None = None,
+) -> None:
+    """Edit all dispatched admin review messages across all admins' chats to reflect a decision and strip buttons."""
+    if not admin_messages:
+        return
+    for item in admin_messages:
+        chat_id = item.get("chat_id")
+        msg_id = item.get("message_id")
+        is_caption = item.get("is_caption", False)
+        if not chat_id or not msg_id:
+            continue
+        try:
+            if is_caption:
+                call = context.bot.edit_message_caption(
+                    chat_id=chat_id,
+                    message_id=msg_id,
+                    caption=text,
+                    reply_markup=reply_markup,
+                    parse_mode=ParseMode.HTML,
+                )
+            else:
+                call = context.bot.edit_message_text(
+                    chat_id=chat_id,
+                    message_id=msg_id,
+                    text=text,
+                    reply_markup=reply_markup,
+                    parse_mode=ParseMode.HTML,
+                    disable_web_page_preview=True,
+                )
+            if inspect.isawaitable(call):
+                await call
+        except BadRequest as exc:
+            # Message is not modified or was deleted by admin
+            LOGGER.debug("Could not edit admin review message (%s, %s): %s", chat_id, msg_id, exc)
+        except Exception as exc:
+            LOGGER.warning("Error editing admin review message (%s, %s): %s", chat_id, msg_id, exc)
+
+
 async def notify_admins(context: ContextTypes.DEFAULT_TYPE, submission: dict[str, Any]) -> None:
     settings = get_settings(context)
+    db = get_db(context)
     reference = submission["reference"]
     keyboard = make_admin_submission_keyboard(reference)
+    admin_messages: list[dict[str, Any]] = []
     for admin_id in settings.admin_chat_ids:
         try:
-            await context.bot.send_message(
+            msg = await context.bot.send_message(
                 chat_id=admin_id,
                 text=admin_submission_text(submission),
                 parse_mode=ParseMode.HTML,
                 reply_markup=keyboard,
                 disable_web_page_preview=True,
             )
+            admin_messages.append({"chat_id": admin_id, "message_id": msg.message_id, "is_caption": False})
         except (Forbidden, BadRequest, TelegramError) as exc:
             LOGGER.error("Could not notify admin %s: %s", admin_id, exc)
+
+    if admin_messages:
+        await db.submissions.update_one(
+            {"reference": reference},
+            {"$set": {"admin_messages": admin_messages}},
+        )
 
 
 async def notify_admins_naira(context: ContextTypes.DEFAULT_TYPE, submission: dict[str, Any]) -> None:
     settings = get_settings(context)
+    db = get_db(context)
     reference = submission["reference"]
     keyboard = make_admin_submission_keyboard(reference)
     caption = (
@@ -2904,34 +2957,44 @@ async def notify_admins_naira(context: ContextTypes.DEFAULT_TYPE, submission: di
     )
     file_id = submission.get("receipt_file_id")
     file_type = submission.get("receipt_file_type", "photo")
+    admin_messages: list[dict[str, Any]] = []
 
     for admin_id in settings.admin_chat_ids:
         try:
             if file_id and file_type == "photo":
-                await context.bot.send_photo(
+                msg = await context.bot.send_photo(
                     chat_id=admin_id,
                     photo=file_id,
                     caption=caption,
                     parse_mode=ParseMode.HTML,
                     reply_markup=keyboard,
                 )
+                admin_messages.append({"chat_id": admin_id, "message_id": msg.message_id, "is_caption": True})
             elif file_id and file_type == "document":
-                await context.bot.send_document(
+                msg = await context.bot.send_document(
                     chat_id=admin_id,
                     document=file_id,
                     caption=caption,
                     parse_mode=ParseMode.HTML,
                     reply_markup=keyboard,
                 )
+                admin_messages.append({"chat_id": admin_id, "message_id": msg.message_id, "is_caption": True})
             else:
-                await context.bot.send_message(
+                msg = await context.bot.send_message(
                     chat_id=admin_id,
                     text=caption,
                     parse_mode=ParseMode.HTML,
                     reply_markup=keyboard,
                 )
+                admin_messages.append({"chat_id": admin_id, "message_id": msg.message_id, "is_caption": False})
         except (Forbidden, BadRequest, TelegramError) as exc:
             LOGGER.error("Could not notify admin %s of Naira payment: %s", admin_id, exc)
+
+    if admin_messages:
+        await db.submissions.update_one(
+            {"reference": reference},
+            {"$set": {"admin_messages": admin_messages}},
+        )
 
 
 async def cancel_registration(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
@@ -3098,7 +3161,7 @@ async def complete_payment_verification(
         audit_entry["invite_link"] = invite_link
     await db.audit.insert_one(audit_entry)
 
-    # Edit review card in admin chat to reflect approval and remove action buttons
+    # Edit review cards across all admin chats to reflect approval and remove action buttons
     rev_text = (
         admin_submission_text(updated_sub)
         + f"\n\n<b>Decision:</b> VERIFIED ✅\n"
@@ -3107,11 +3170,15 @@ async def complete_payment_verification(
     if invite_link:
         rev_text += f"\n<b>VIP Invite Link:</b> <code>{html.escape(invite_link)}</code>"
 
-    target_msg = orig_message
-    if not target_msg and update.callback_query and update.callback_query.message:
-        target_msg = update.callback_query.message
-    if target_msg:
-        await edit_admin_review_message(target_msg, rev_text, reply_markup=None)
+    admin_msgs = updated_sub.get("admin_messages") or []
+    if admin_msgs:
+        await broadcast_admin_review_update(context, admin_msgs, rev_text, reply_markup=None)
+    else:
+        target_msg = orig_message
+        if not target_msg and update.callback_query and update.callback_query.message:
+            target_msg = update.callback_query.message
+        if target_msg:
+            await edit_admin_review_message(target_msg, rev_text, reply_markup=None)
 
     service = updated_sub["service"]
     service_name = updated_sub.get("service_name", SERVICE_NAMES.get(service, service))
@@ -3525,10 +3592,14 @@ async def admin_review(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 
     rev_text = (
         admin_submission_text(submission)
-        + f"\n\n<b>Decision:</b> REJECTED\n"
+        + f"\n\n<b>Decision:</b> REJECTED ❌\n"
         f"<b>Reviewed by:</b> {html.escape(admin_user.full_name)}"
     )
-    await edit_admin_review_message(query.message, rev_text, reply_markup=None)
+    admin_msgs = submission.get("admin_messages") or []
+    if admin_msgs:
+        await broadcast_admin_review_update(context, admin_msgs, rev_text, reply_markup=None)
+    else:
+        await edit_admin_review_message(query.message, rev_text, reply_markup=None)
 
     service = submission["service"]
     service_name = submission.get("service_name", SERVICE_NAMES.get(service, service))
@@ -4745,16 +4816,24 @@ async def receive_bingx_uid(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         f"<b>Telegram ID:</b> <code>{user.id}</code>\n"
         f"<b>BingX UID:</b> <code>{html.escape(raw_uid)}</code>"
     )
+    admin_messages: list[dict[str, Any]] = []
     for admin_id in settings.admin_chat_ids:
         try:
-            await context.bot.send_message(
+            msg = await context.bot.send_message(
                 chat_id=admin_id,
                 text=admin_text,
                 parse_mode=ParseMode.HTML,
                 reply_markup=keyboard,
             )
+            admin_messages.append({"chat_id": admin_id, "message_id": msg.message_id, "is_caption": False})
         except TelegramError as exc:
             LOGGER.error("Could not notify admin %s of BingX UID: %s", admin_id, exc)
+
+    if admin_messages:
+        await db.bingx_verifications.update_one(
+            {"telegram_id": user.id, "uid": raw_uid},
+            {"$set": {"admin_messages": admin_messages}},
+        )
 
     return ConversationHandler.END
 
@@ -4774,23 +4853,35 @@ async def admin_bingx_review(update: Update, context: ContextTypes.DEFAULT_TYPE)
     db = get_db(context)
     now = utc_now()
 
+    target_status = "approved" if action == "bingx_approve" else "rejected"
+    verif = await db.bingx_verifications.find_one_and_update(
+        {"telegram_id": target_user_id, "uid": raw_uid, "status": "pending"},
+        {"$set": {"status": target_status, "reviewed_by": admin_user.id, "updated_at": now}},
+        return_document=ReturnDocument.AFTER,
+    )
+    if not verif:
+        current = await db.bingx_verifications.find_one({"telegram_id": target_user_id, "uid": raw_uid})
+        curr_status = current.get("status", "already processed") if current else "not found"
+        await query.answer(f"No change made. Current status: {curr_status.upper()}", show_alert=True)
+        return
+
+    admin_msgs = verif.get("admin_messages") or []
+
     if action == "bingx_approve":
-        await db.bingx_verifications.update_one(
-            {"telegram_id": target_user_id, "uid": raw_uid},
-            {"$set": {"status": "approved", "reviewed_by": admin_user.id, "updated_at": now}},
-        )
         await db.users.update_one(
             {"telegram_id": target_user_id},
             {"$set": {"bingx_verified": True, "bingx_uid": raw_uid, "updated_at": now}},
         )
         await query.answer("BingX UID approved.")
-        try:
-            await query.edit_message_text(
-                query.message.text_html + f"\n\n<b>Decision:</b> APPROVED ✅ by {html.escape(admin_user.full_name)}",
-                parse_mode=ParseMode.HTML,
-            )
-        except BadRequest:
-            pass
+        orig_text = query.message.text_html if query.message else ""
+        rev_text = orig_text + f"\n\n<b>Decision:</b> APPROVED ✅ by {html.escape(admin_user.full_name)}"
+        if admin_msgs:
+            await broadcast_admin_review_update(context, admin_msgs, rev_text, reply_markup=None)
+        elif query.message:
+            try:
+                await query.edit_message_text(rev_text, parse_mode=ParseMode.HTML)
+            except BadRequest:
+                pass
 
         buttons = [
             [InlineKeyboardButton("1 Week — $10", callback_data="cf_pay:bingx:1w")],
@@ -4816,18 +4907,16 @@ async def admin_bingx_review(update: Update, context: ContextTypes.DEFAULT_TYPE)
         except TelegramError as exc:
             LOGGER.warning("Could not send BingX approval to user %s: %s", target_user_id, exc)
     else:
-        await db.bingx_verifications.update_one(
-            {"telegram_id": target_user_id, "uid": raw_uid},
-            {"$set": {"status": "rejected", "reviewed_by": admin_user.id, "updated_at": now}},
-        )
         await query.answer("BingX UID rejected.")
-        try:
-            await query.edit_message_text(
-                query.message.text_html + f"\n\n<b>Decision:</b> REJECTED ❌ by {html.escape(admin_user.full_name)}",
-                parse_mode=ParseMode.HTML,
-            )
-        except BadRequest:
-            pass
+        orig_text = query.message.text_html if query.message else ""
+        rev_text = orig_text + f"\n\n<b>Decision:</b> REJECTED ❌ by {html.escape(admin_user.full_name)}"
+        if admin_msgs:
+            await broadcast_admin_review_update(context, admin_msgs, rev_text, reply_markup=None)
+        elif query.message:
+            try:
+                await query.edit_message_text(rev_text, parse_mode=ParseMode.HTML)
+            except BadRequest:
+                pass
 
         support_url = await get_link(context, "support")
         buttons = []
@@ -5079,16 +5168,24 @@ async def receive_investor_withdraw(update: Update, context: ContextTypes.DEFAUL
         f"<b>Destination:</b> <code>{wallet}</code>\n"
         f"<b>Network:</b> TRC20 / TRON"
     )
+    admin_messages: list[dict[str, Any]] = []
     for admin_id in settings.admin_chat_ids:
         try:
-            await context.bot.send_message(
+            msg = await context.bot.send_message(
                 chat_id=admin_id,
                 text=admin_text,
                 parse_mode=ParseMode.HTML,
                 reply_markup=keyboard,
             )
+            admin_messages.append({"chat_id": admin_id, "message_id": msg.message_id, "is_caption": False})
         except TelegramError as exc:
             LOGGER.error("Could not notify admin %s of withdrawal request: %s", admin_id, exc)
+
+    if admin_messages:
+        await db.withdrawals.update_one(
+            {"reference": ref},
+            {"$set": {"admin_messages": admin_messages}},
+        )
 
     return ConversationHandler.END
 
@@ -5104,27 +5201,34 @@ async def admin_withdraw_review(update: Update, context: ContextTypes.DEFAULT_TY
     _, action, ref = query.data.split(":", 2)
     db = get_db(context)
     now = utc_now()
-    doc = await db.withdrawals.find_one({"reference": ref})
-    if not doc:
-        await query.answer("Withdrawal record not found.", show_alert=True)
-        return
 
     is_approve = action == "withdraw_approve"
     status_str = "completed" if is_approve else "rejected"
 
-    await db.withdrawals.update_one(
-        {"reference": ref},
+    doc = await db.withdrawals.find_one_and_update(
+        {"reference": ref, "status": "pending"},
         {"$set": {"status": status_str, "reviewed_by": admin_user.id, "updated_at": now}},
+        return_document=ReturnDocument.AFTER,
     )
+    if not doc:
+        current = await db.withdrawals.find_one({"reference": ref})
+        curr_status = current.get("status", "already processed") if current else "not found"
+        await query.answer(f"No change made. Current status: {curr_status.upper()}", show_alert=True)
+        return
+
     decision_label = "PROCESSED & PAID ✅" if is_approve else "REJECTED ❌"
     await query.answer(f"Withdrawal marked as {status_str}.")
-    try:
-        await query.edit_message_text(
-            query.message.text_html + f"\n\n<b>Decision:</b> {decision_label} by {html.escape(admin_user.full_name)}",
-            parse_mode=ParseMode.HTML,
-        )
-    except BadRequest:
-        pass
+
+    orig_text = query.message.text_html if query.message else ""
+    rev_text = orig_text + f"\n\n<b>Decision:</b> {decision_label} by {html.escape(admin_user.full_name)}"
+    admin_msgs = doc.get("admin_messages") or []
+    if admin_msgs:
+        await broadcast_admin_review_update(context, admin_msgs, rev_text, reply_markup=None)
+    elif query.message:
+        try:
+            await query.edit_message_text(rev_text, parse_mode=ParseMode.HTML)
+        except BadRequest:
+            pass
 
     target_id = doc["telegram_id"]
     if is_approve:
@@ -5235,16 +5339,24 @@ async def _handle_termination_request(update: Update, context: ContextTypes.DEFA
         f"<b>Reason:</b> {html.escape(reason)}\n\n"
         "Confirming termination will set the user's status to <b>INACTIVE</b> in the database (preserving all records)."
     )
+    admin_messages: list[dict[str, Any]] = []
     for admin_id in settings.admin_chat_ids:
         try:
-            await context.bot.send_message(
+            msg = await context.bot.send_message(
                 chat_id=admin_id,
                 text=admin_text,
                 parse_mode=ParseMode.HTML,
                 reply_markup=admin_keyboard,
             )
+            admin_messages.append({"chat_id": admin_id, "message_id": msg.message_id, "is_caption": False})
         except TelegramError as exc:
             LOGGER.error("Could not notify admin %s of termination request: %s", admin_id, exc)
+
+    if admin_messages:
+        await db.terminations.update_one(
+            {"reference": ref},
+            {"$set": {"admin_messages": admin_messages}},
+        )
 
 
 async def admin_confirm_terminate(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -5261,6 +5373,17 @@ async def admin_confirm_terminate(update: Update, context: ContextTypes.DEFAULT_
     db = get_db(context)
     now = utc_now()
 
+    term_doc = await db.terminations.find_one_and_update(
+        {"reference": ref, "status": "pending"},
+        {"$set": {"status": "confirmed", "reviewed_by": admin_user.id, "confirmed_at": now, "updated_at": now}},
+        return_document=ReturnDocument.AFTER,
+    )
+    if not term_doc:
+        current = await db.terminations.find_one({"reference": ref})
+        curr_status = current.get("status", "already processed") if current else "not found"
+        await query.answer(f"No change made. Current status: {curr_status.upper()}", show_alert=True)
+        return
+
     await db.users.update_one(
         {"telegram_id": target_user_id},
         {
@@ -5272,19 +5395,19 @@ async def admin_confirm_terminate(update: Update, context: ContextTypes.DEFAULT_
             }
         },
     )
-    await db.terminations.update_one(
-        {"reference": ref},
-        {"$set": {"status": "confirmed", "reviewed_by": admin_user.id, "confirmed_at": now, "updated_at": now}},
-    )
 
     await query.answer("Termination confirmed.")
-    try:
-        await query.edit_message_text(
-            query.message.text_html + f"\n\n<b>Decision:</b> TERMINATED 🛑 by {html.escape(admin_user.full_name)} (Status: inactive)",
-            parse_mode=ParseMode.HTML,
-        )
-    except BadRequest:
-        pass
+
+    orig_text = query.message.text_html if query.message else ""
+    rev_text = orig_text + f"\n\n<b>Decision:</b> TERMINATED 🛑 by {html.escape(admin_user.full_name)} (Status: inactive)"
+    admin_msgs = term_doc.get("admin_messages") or []
+    if admin_msgs:
+        await broadcast_admin_review_update(context, admin_msgs, rev_text, reply_markup=None)
+    elif query.message:
+        try:
+            await query.edit_message_text(rev_text, parse_mode=ParseMode.HTML)
+        except BadRequest:
+            pass
 
     user_msg = (
         "ℹ️ <b>Contract Successfully Terminated</b>\n"
