@@ -10,11 +10,17 @@ from unittest.mock import AsyncMock, MagicMock
 from pawnstrading_bot import (
     FORBIDDEN_SECRET_RE,
     SERVICE_NAMES,
+    AWAIT_TXID,
+    PAYMENT_DETAILS,
     Database,
     Settings,
+    admin_submission_text,
     get_service_payment_info,
+    receive_payment_button,
+    render_crypto_payment_screen,
     render_payment_screen,
 )
+from telegram.ext import ConversationHandler
 from chain_verifier import (
     get_explorer_url,
     normalize_txid,
@@ -286,6 +292,11 @@ class TestPaymentLifecycle(unittest.TestCase):
             commission_percent=Decimal("10"),
         )
         self.db = Database(self.settings)
+        self.context = MagicMock()
+        self.context.application.bot_data = {
+            "settings": self.settings,
+            "db": self.db,
+        }
 
     def test_payment_submission_and_replay_protection(self):
         """A submitted TXID creates a PENDING record and blocks replay."""
@@ -379,6 +390,175 @@ class TestPaymentLifecycle(unittest.TestCase):
             self.assertEqual(final["payment_status"], "VERIFIED ✅")
             self.assertEqual(final["onboarding_status"], "Completed")
             self.assertEqual(final["onboarding_data"]["details"], "BingX UID: 99887766")
+        finally:
+            loop.close()
+
+    def test_render_crypto_payment_screen_bingx_vs_standard(self):
+        """BingX track displays internal transfer notes; standard track shows standard crypto instructions."""
+        pay_info_bingx = {
+            "service_name": "PAWNS Crypto Futures (BingX VIP)",
+            "amount": "40",
+            "currency": "USD / USDT",
+            "network": "BSC / BEP20",
+            "wallet": "0x64df5b5dc83b78f2e8d0e22b33ee471848a89b67",
+            "instructions": "Standard instructions",
+            "track": "bingx",
+        }
+        text_bingx, markup_bingx = render_crypto_payment_screen(pay_info_bingx, track="bingx")
+        self.assertIn("BINGX TRADING TRACK — PAYMENT DETAILS", text_bingx)
+        self.assertIn("BingX Internal Transfer", text_bingx)
+        self.assertIn("0 gas fees", text_bingx)
+        self.assertIn("0x64df5b5dc83b78f2e8d0e22b33ee471848a89b67", text_bingx)
+
+        pay_info_std = {
+            "service_name": "PAWNS Crypto Futures (Standard VIP)",
+            "amount": "70",
+            "currency": "USD / USDT",
+            "network": "BSC / BEP20",
+            "wallet": "0x64df5b5dc83b78f2e8d0e22b33ee471848a89b67",
+            "instructions": "Send only via BSC network.",
+            "track": "standard",
+        }
+        text_std, markup_std = render_crypto_payment_screen(pay_info_std, track="standard")
+        self.assertIn("CRYPTO PAYMENT DETAILS", text_std)
+        self.assertNotIn("BingX Internal Transfer", text_std)
+        self.assertNotIn("0 gas fees", text_std)
+
+    def test_bingx_track_payment_button_confirm_and_final(self):
+        """BingX track confirm button asks for confirmation, then creates pending internal submission without TXID."""
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        try:
+            user_id = 888777666
+            loop.run_until_complete(
+                self.db.users.insert_one(
+                    {
+                        "telegram_id": user_id,
+                        "full_name": "BingX Trader",
+                        "bingx_uid": "BX_12345678",
+                        "bingx_verified": True,
+                    }
+                )
+            )
+
+            # Setup context
+            self.context.user_data = {
+                "registration": {
+                    "service": "crypto",
+                    "track": "bingx",
+                    "duration_key": "1m",
+                    "duration": "1 Month",
+                    "full_name": "BingX Trader",
+                    "payment_info": {
+                        "service": "crypto",
+                        "service_name": "PAWNS Crypto Futures",
+                        "amount": "40",
+                        "currency": "USD / USDT",
+                        "network": "BSC / BEP20",
+                        "wallet": "0x64df5b5dc83b78f2e8d0e22b33ee471848a89b67",
+                    },
+                }
+            }
+            self.context.bot.send_message = AsyncMock()
+
+            # Step 1: User clicks "I've Made Payment" (pay:confirm)
+            update_confirm = MagicMock()
+            update_confirm.effective_user.id = user_id
+            update_confirm.effective_user.username = "bingxuser"
+            update_confirm.effective_user.full_name = "BingX Trader"
+            update_confirm.callback_query = MagicMock()
+            update_confirm.callback_query.data = "pay:confirm"
+            update_confirm.callback_query.answer = AsyncMock()
+            update_confirm.callback_query.edit_message_text = AsyncMock()
+
+            state = loop.run_until_complete(receive_payment_button(update_confirm, self.context))
+            self.assertEqual(state, PAYMENT_DETAILS)
+            update_confirm.callback_query.edit_message_text.assert_called_once()
+            call_text = update_confirm.callback_query.edit_message_text.call_args[0][0]
+            self.assertIn("CONFIRM BINGX PAYMENT", call_text)
+            self.assertIn("BX_12345678", call_text)
+
+            # Step 2: User clicks "Yes, Confirm Payment" (pay:confirm_bingx_final)
+            update_final = MagicMock()
+            update_final.effective_user.id = user_id
+            update_final.effective_user.username = "bingxuser"
+            update_final.effective_user.full_name = "BingX Trader"
+            update_final.callback_query = MagicMock()
+            update_final.callback_query.data = "pay:confirm_bingx_final"
+            update_final.callback_query.answer = AsyncMock()
+            update_final.callback_query.edit_message_text = AsyncMock()
+
+            state_final = loop.run_until_complete(receive_payment_button(update_final, self.context))
+            self.assertEqual(state_final, ConversationHandler.END)
+
+            # Verify submission was recorded
+            sub = loop.run_until_complete(self.db.submissions.find_one({"telegram_id": user_id}))
+            self.assertIsNotNone(sub)
+            self.assertEqual(sub["payment_method"], "bingx_internal")
+            self.assertEqual(sub["txid"], "BINGX_INTERNAL")
+            self.assertEqual(sub["bingx_uid"], "BX_12345678")
+            self.assertEqual(sub["payment_status"], "PENDING")
+
+            # Verify admin card text
+            admin_card = admin_submission_text(sub)
+            self.assertIn("PAWNS BINGX INTERNAL TRANSFER VERIFICATION REQUIRED", admin_card)
+            self.assertIn("BX_12345678", admin_card)
+            self.assertIn("BingX Internal Transfer (0 Gas / Off-chain)", admin_card)
+        finally:
+            loop.close()
+
+    def test_standard_track_requires_txid(self):
+        """Standard crypto track prompts for TXID instead of direct confirm."""
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        try:
+            self.context.user_data = {
+                "registration": {
+                    "service": "crypto",
+                    "track": "standard",
+                    "duration_key": "1m",
+                    "payment_info": {
+                        "network": "BSC / BEP20",
+                        "amount": "70",
+                    },
+                }
+            }
+            update = MagicMock()
+            update.callback_query = MagicMock()
+            update.callback_query.data = "pay:confirm"
+            update.callback_query.answer = AsyncMock()
+            update.callback_query.edit_message_text = AsyncMock()
+
+            state = loop.run_until_complete(receive_payment_button(update, self.context))
+            self.assertEqual(state, AWAIT_TXID)
+            update.callback_query.edit_message_text.assert_called_once()
+            call_text = update.callback_query.edit_message_text.call_args[0][0]
+            self.assertIn("Please enter your transaction hash / TXID", call_text)
+        finally:
+            loop.close()
+
+    def test_bingx_track_submit_txid_instead_option(self):
+        """BingX user who paid on-chain can choose 'Submit On-Chain TXID Instead'."""
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        try:
+            self.context.user_data = {
+                "registration": {
+                    "service": "crypto",
+                    "track": "bingx",
+                    "payment_info": {
+                        "network": "BSC / BEP20",
+                    },
+                }
+            }
+            update = MagicMock()
+            update.callback_query = MagicMock()
+            update.callback_query.data = "pay:submit_txid_instead"
+            update.callback_query.answer = AsyncMock()
+            update.callback_query.edit_message_text = AsyncMock()
+
+            state = loop.run_until_complete(receive_payment_button(update, self.context))
+            self.assertEqual(state, AWAIT_TXID)
         finally:
             loop.close()
 

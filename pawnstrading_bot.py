@@ -1157,20 +1157,40 @@ def render_payment_method_screen(
     return text, InlineKeyboardMarkup(buttons)
 
 
-def render_crypto_payment_screen(payment_info: dict[str, Any]) -> tuple[str, InlineKeyboardMarkup]:
-    text = (
-        "💳 <b>CRYPTO PAYMENT DETAILS</b>\n"
-        "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
-        f"<b>Service:</b> {html.escape(payment_info['service_name'])}\n"
-        f"<b>Amount:</b> ${html.escape(str(payment_info['amount']))}\n"
-        f"<b>Payment Currency:</b> {html.escape(payment_info['currency'])}\n"
-        f"<b>Required Network:</b> {html.escape(payment_info['network'])}\n\n"
-        "<b>PAWNS Payment Address:</b>\n"
-        f"<code>{html.escape(payment_info['wallet'])}</code>\n\n"
-        f"<b>Instructions:</b>\n{html.escape(payment_info['instructions'])}\n\n"
-        f"⚠️ <b>IMPORTANT:</b> Send the payment only through the specified network ({html.escape(payment_info['network'])}). "
-        "Sending funds through another network may result in loss of funds."
-    )
+def render_crypto_payment_screen(
+    payment_info: dict[str, Any],
+    track: str | None = None,
+) -> tuple[str, InlineKeyboardMarkup]:
+    is_bingx = (track == "bingx") or (payment_info.get("track") == "bingx")
+    if is_bingx:
+        text = (
+            "⚡ <b>BINGX TRADING TRACK — PAYMENT DETAILS</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+            f"<b>Service:</b> {html.escape(payment_info['service_name'])}\n"
+            f"<b>Amount:</b> ${html.escape(str(payment_info['amount']))} USD\n"
+            f"<b>Payment Currency:</b> {html.escape(payment_info['currency'])}\n"
+            f"<b>Transfer Method:</b> BingX Internal Transfer / {html.escape(payment_info['network'])}\n\n"
+            "<b>PAWNS BingX Deposit Address:</b>\n"
+            f"<code>{html.escape(payment_info['wallet'])}</code>\n\n"
+            "💡 <b>Internal Transfer Note:</b>\n"
+            "Transfers sent from a BingX account to our deposit address are processed instantly with <b>0 gas fees</b>. "
+            "Internal transfers do not produce a blockchain transaction hash (TXID).\n\n"
+            "Once you have sent the payment in your BingX app, simply tap <b>'💳 I've Made Payment'</b> below to confirm."
+        )
+    else:
+        text = (
+            "💳 <b>CRYPTO PAYMENT DETAILS</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+            f"<b>Service:</b> {html.escape(payment_info['service_name'])}\n"
+            f"<b>Amount:</b> ${html.escape(str(payment_info['amount']))}\n"
+            f"<b>Payment Currency:</b> {html.escape(payment_info['currency'])}\n"
+            f"<b>Required Network:</b> {html.escape(payment_info['network'])}\n\n"
+            "<b>PAWNS Payment Address:</b>\n"
+            f"<code>{html.escape(payment_info['wallet'])}</code>\n\n"
+            f"<b>Instructions:</b>\n{html.escape(payment_info['instructions'])}\n\n"
+            f"⚠️ <b>IMPORTANT:</b> Send the payment only through the specified network ({html.escape(payment_info['network'])}). "
+            "Sending funds through another network may result in loss of funds."
+        )
     buttons = [
         [InlineKeyboardButton("💳 I've Made Payment", callback_data="pay:confirm")],
         [InlineKeyboardButton("📋 Copy Wallet Address", copy_text=CopyTextButton(text=payment_info["wallet"]))],
@@ -2258,7 +2278,7 @@ async def prompt_payment_method(update: Update, context: ContextTypes.DEFAULT_TY
     else:
         # Private investment and crypto futures are strictly Crypto (USDT)
         registration["payment_method"] = "crypto"
-        text, keyboard = render_crypto_payment_screen(payment_info)
+        text, keyboard = render_crypto_payment_screen(payment_info, track=track)
         if update.callback_query:
             await update.callback_query.edit_message_text(text, parse_mode=ParseMode.HTML, reply_markup=keyboard)
         else:
@@ -2284,7 +2304,7 @@ async def receive_payment_method(update: Update, context: ContextTypes.DEFAULT_T
     db = get_db(context)
 
     if method == "crypto":
-        text, keyboard = render_crypto_payment_screen(payment_info)
+        text, keyboard = render_crypto_payment_screen(payment_info, track=registration.get("track"))
     else:
         usd_rate = Decimal(await db.get_setting("usd_ngn_rate", str(settings.usd_ngn_rate)))
         text, keyboard = render_naira_payment_screen(payment_info, settings, usd_rate)
@@ -2308,6 +2328,39 @@ async def receive_payment_button(update: Update, context: ContextTypes.DEFAULT_T
 
     if data == "pay:confirm":
         registration = context.user_data.get("registration", {})
+        track = registration.get("track")
+        if track == "bingx":
+            db = get_db(context)
+            user = update.effective_user
+            user_doc = await db.users.find_one({"telegram_id": user.id}) if user else None
+            bingx_uid = (user_doc.get("bingx_uid") if user_doc else None) or registration.get("bingx_uid")
+            payment_info = registration.get("payment_info", {})
+            dur_label = registration.get("duration", DURATION_LABELS.get(registration.get("duration_key", "1m"), ""))
+            uid_display = html.escape(str(bingx_uid)) if bingx_uid else "<i>Not registered yet</i>"
+
+            confirm_text = (
+                "⚡ <b>CONFIRM BINGX PAYMENT</b>\n"
+                "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+                f"<b>Service:</b> {html.escape(payment_info.get('service_name', 'PAWNS Crypto Futures'))} (BingX VIP)\n"
+                f"<b>Duration:</b> {html.escape(dur_label)}\n"
+                f"<b>Amount Payable:</b> ${html.escape(str(payment_info.get('amount', '')))} USD\n"
+                f"<b>PAWNS BingX Deposit Wallet:</b>\n<code>{html.escape(payment_info.get('wallet', ''))}</code>\n\n"
+                f"<b>Your BingX UID:</b> <code>{uid_display}</code>\n\n"
+                "💡 <i>Transfers between BingX accounts are processed internally (0 gas fees, off-chain) and do not produce a blockchain TXID.</i>\n\n"
+                "Have you completed the internal transfer in your BingX app?"
+            )
+            buttons = [
+                [InlineKeyboardButton("✅ Yes, Confirm Payment", callback_data="pay:confirm_bingx_final")],
+                [InlineKeyboardButton("🔗 Submit On-Chain TXID Instead", callback_data="pay:submit_txid_instead")],
+                [InlineKeyboardButton("⬅️ Back", callback_data="pay:back_to_crypto")],
+            ]
+            await query.edit_message_text(
+                confirm_text,
+                parse_mode=ParseMode.HTML,
+                reply_markup=InlineKeyboardMarkup(buttons),
+            )
+            return PAYMENT_DETAILS
+
         payment_info = registration.get("payment_info", {})
         network = payment_info.get("network", "the specified network")
         await query.edit_message_text(
@@ -2318,6 +2371,122 @@ async def receive_payment_button(update: Update, context: ContextTypes.DEFAULT_T
             parse_mode=ParseMode.HTML,
         )
         return AWAIT_TXID
+
+    if data == "pay:back_to_crypto":
+        registration = context.user_data.get("registration", {})
+        payment_info = registration.get("payment_info", {})
+        track = registration.get("track")
+        text, keyboard = render_crypto_payment_screen(payment_info, track=track)
+        await query.edit_message_text(text, parse_mode=ParseMode.HTML, reply_markup=keyboard)
+        return PAYMENT_DETAILS
+
+    if data == "pay:submit_txid_instead":
+        registration = context.user_data.get("registration", {})
+        payment_info = registration.get("payment_info", {})
+        network = payment_info.get("network", "the specified network")
+        await query.edit_message_text(
+            "<b>Please enter your transaction hash / TXID.</b>\n\n"
+            f"Submit the exact transaction hash from your wallet or exchange for payment sent on the <b>{html.escape(network)}</b> network.\n\n"
+            "⚠️ Do not send passwords, seed phrases, private keys, or authentication codes.\n"
+            "Screenshots alone cannot be verified automatically.",
+            parse_mode=ParseMode.HTML,
+        )
+        return AWAIT_TXID
+
+    if data == "pay:confirm_bingx_final":
+        registration = context.user_data.get("registration")
+        if not registration or "payment_info" not in registration:
+            await query.edit_message_text("Session expired. Please restart registration from /menu.")
+            return ConversationHandler.END
+
+        payment_info = registration["payment_info"]
+        db = get_db(context)
+        user = update.effective_user
+        reference = make_reference()
+        now = utc_now()
+        user_doc = await db.users.find_one({"telegram_id": user.id}) if user else None
+        bingx_uid = (user_doc.get("bingx_uid") if user_doc else None) or registration.get("bingx_uid")
+
+        submission = {
+            "reference": reference,
+            "telegram_id": user.id,
+            "telegram_username": user.username,
+            "full_name": registration.get("full_name", user.full_name),
+            "service": payment_info["service"],
+            "service_name": payment_info["service_name"],
+            "duration_key": registration.get("duration_key", "1m"),
+            "track": "bingx",
+            "bingx_uid": bingx_uid,
+            "amount": str(payment_info["amount"]),
+            "currency": "USD",
+            "network": payment_info.get("network", "BingX Internal / BSC"),
+            "wallet_address": payment_info["wallet"],
+            "txid": "BINGX_INTERNAL",
+            "payment_method": "bingx_internal",
+            "explorer_url": "",
+            "chain_verification": {
+                "status": "internal_transfer",
+                "details": f"BingX Internal Transfer (Sender UID: {bingx_uid})" if bingx_uid else "BingX Internal Transfer",
+                "confirmations": 1,
+                "detected_to": payment_info["wallet"],
+                "detected_amount": str(payment_info["amount"]),
+                "checked_at": now,
+            },
+            "selected_plan": {
+                key: registration[key]
+                for key in ("investment_amount", "risk_category", "duration", "proposed_return")
+                if key in registration
+            },
+            "payment_status": "PENDING",
+            "admin_verification_status": {
+                "decision": "Pending",
+                "reviewed_by": None,
+                "reviewed_at": None,
+                "note": "",
+            },
+            "onboarding_status": "Pending",
+            "created_at": now,
+            "updated_at": now,
+            "referred_by": user_doc.get("referred_by") if user_doc else None,
+        }
+
+        await db.submissions.insert_one(submission)
+        await db.users.update_one(
+            {"telegram_id": user.id},
+            {
+                "$set": {
+                    "full_name": registration.get("full_name", user.full_name),
+                    "selected_service": payment_info["service"],
+                    "last_submission_reference": reference,
+                    "updated_at": now,
+                }
+            },
+        )
+        await db.audit.insert_one(
+            {"action": "bingx_internal_payment_submitted", "reference": reference, "telegram_id": user.id, "created_at": now}
+        )
+
+        user_reply = (
+            "⏳ <b>Payment Status: PENDING VERIFICATION</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━━━\n"
+            f"<b>Reference:</b> <code>{reference}</code>\n"
+            f"<b>Service:</b> {html.escape(payment_info['service_name'])} (BingX VIP)\n"
+            f"<b>Amount:</b> ${html.escape(str(payment_info['amount']))} USD\n"
+            f"<b>Transfer Method:</b> BingX Internal Transfer\n"
+            + (f"<b>Sender BingX UID:</b> <code>{html.escape(str(bingx_uid))}</code>\n\n" if bingx_uid else "\n")
+            + "Your payment notification has been transmitted to the PAWNS verification desk.\n"
+            "An administrator will verify the internal transfer and activate your VIP service shortly."
+        )
+
+        await query.edit_message_text(
+            user_reply,
+            parse_mode=ParseMode.HTML,
+            reply_markup=main_menu_keyboard(),
+        )
+
+        await notify_admins(context, submission)
+        context.user_data.pop("registration", None)
+        return ConversationHandler.END
 
     if data == "pay:confirm_naira":
         registration = context.user_data.get("registration", {})
@@ -2497,6 +2666,7 @@ async def receive_txid(update: Update, context: ContextTypes.DEFAULT_TYPE) -> in
     reference = make_reference()
     now = utc_now()
     user_doc = await db.users.find_one({"telegram_id": user.id})
+    bingx_uid = (user_doc.get("bingx_uid") if user_doc else None) or registration.get("bingx_uid")
 
     submission = {
         "reference": reference,
@@ -2507,6 +2677,7 @@ async def receive_txid(update: Update, context: ContextTypes.DEFAULT_TYPE) -> in
         "service_name": payment_info["service_name"],
         "duration_key": registration.get("duration_key", "1m"),
         "track": registration.get("track", "standard"),
+        "bingx_uid": bingx_uid,
         "amount": str(payment_info["amount"]),
         "currency": payment_info["currency"],
         "network": network,
@@ -2604,11 +2775,38 @@ def admin_submission_text(submission: dict[str, Any]) -> str:
             f"<b>Onboarding Status:</b> {html.escape(submission.get('onboarding_status', 'Pending'))}"
         )
 
+    if submission.get("payment_method") == "bingx_internal":
+        bingx_uid = submission.get("bingx_uid") or "Not registered"
+        duration_key = submission.get("duration_key", "")
+        dur_label = DURATION_LABELS.get(duration_key, duration_key)
+        dur_line = f"<b>Duration:</b> {html.escape(dur_label)}\n" if dur_label else ""
+        return (
+            "⚡ <b>PAWNS BINGX INTERNAL TRANSFER VERIFICATION REQUIRED</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+            f"<b>Reference:</b> <code>{html.escape(submission['reference'])}</code>\n"
+            f"<b>User:</b> {html.escape(submission.get('full_name', 'Unknown'))}\n"
+            f"<b>Telegram:</b> {html.escape(username_text)}\n"
+            f"<b>Telegram ID:</b> <code>{submission['telegram_id']}</code>\n"
+            f"<b>Sender BingX UID:</b> <code>{html.escape(str(bingx_uid))}</code>\n"
+            f"<b>Service:</b> {html.escape(submission.get('service_name', submission.get('service', '')))} (BingX VIP)\n"
+            + dur_line
+            + f"<b>Amount:</b> ${html.escape(str(submission.get('amount', '')))} {html.escape(submission.get('currency', 'USD'))}\n"
+            f"<b>Payment Method:</b> BingX Internal Transfer (0 Gas / Off-chain)\n"
+            f"<b>Destination Wallet:</b> <code>{html.escape(submission.get('wallet_address', ''))}</code>\n"
+            + ("\n".join(plan_lines) + "\n" if plan_lines else "")
+            + f"<b>Payment Status:</b> <b>{html.escape(submission.get('payment_status', 'PENDING'))}</b>\n"
+            f"<b>Onboarding Status:</b> {html.escape(submission.get('onboarding_status', 'Pending'))}\n\n"
+            "ℹ️ <i>Verify by matching the sender's BingX UID and amount in your BingX internal transfer/deposit history.</i>"
+        )
+
     chain_ver = submission.get("chain_verification", {})
     chain_status = chain_ver.get("status", "unknown")
     chain_details = chain_ver.get("details", "No check recorded")
     explorer_url = submission.get("explorer_url", "")
     explorer_link = f"<a href=\"{explorer_url}\">View on Explorer</a>" if explorer_url else "N/A"
+    bingx_uid_line = ""
+    if submission.get("bingx_uid"):
+        bingx_uid_line = f"<b>Sender BingX UID:</b> <code>{html.escape(str(submission['bingx_uid']))}</code>\n"
 
     return (
         "🆕 <b>PAWNS PAYMENT VERIFICATION REQUIRED</b>\n"
@@ -2617,7 +2815,8 @@ def admin_submission_text(submission: dict[str, Any]) -> str:
         f"<b>User:</b> {html.escape(submission.get('full_name', 'Unknown'))}\n"
         f"<b>Telegram:</b> {html.escape(username_text)}\n"
         f"<b>Telegram ID:</b> <code>{submission['telegram_id']}</code>\n"
-        f"<b>Service:</b> {html.escape(submission.get('service_name', submission.get('service', '')))}\n"
+        + bingx_uid_line
+        + f"<b>Service:</b> {html.escape(submission.get('service_name', submission.get('service', '')))}\n"
         f"<b>Amount:</b> ${html.escape(str(submission.get('amount', '')))} {html.escape(submission.get('currency', ''))}\n"
         f"<b>Network:</b> {html.escape(submission.get('network', ''))}\n"
         f"<b>Destination Wallet:</b> <code>{html.escape(submission.get('wallet_address', ''))}</code>\n"
@@ -3236,17 +3435,29 @@ async def admin_review(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
             return
         await query.answer("Information request sent to user.")
         support_url = await get_link(context, "support")
-        req_text = (
-            "ℹ️ <b>PAWNS Payment Verification Notice</b>\n"
-            "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
-            f"The verification desk requires additional information regarding your payment for "
-            f"<b>{html.escape(submission.get('service_name', submission['service']))}</b> "
-            f"(Ref: <code>{reference}</code>).\n\n"
-            f"Please verify that your transaction was successfully broadcast on the "
-            f"<b>{html.escape(submission.get('network', ''))}</b> network to PAWNS wallet "
-            f"<code>{html.escape(submission.get('wallet_address', ''))}</code>.\n\n"
-            "If your transaction failed or you have a corrected TXID, please reach out to PAWNS Support."
-        )
+        if submission.get("payment_method") == "bingx_internal":
+            req_text = (
+                "ℹ️ <b>PAWNS Payment Verification Notice</b>\n"
+                "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+                f"The verification desk requires additional information regarding your BingX internal transfer for "
+                f"<b>{html.escape(submission.get('service_name', submission.get('service', '')))}</b> "
+                f"(Ref: <code>{reference}</code>).\n\n"
+                "Please verify that your internal transfer was completed successfully in your BingX app to PAWNS deposit address "
+                f"<code>{html.escape(submission.get('wallet_address', ''))}</code> and that your BingX UID matches.\n\n"
+                "If you need assistance, please reach out to PAWNS Support."
+            )
+        else:
+            req_text = (
+                "ℹ️ <b>PAWNS Payment Verification Notice</b>\n"
+                "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+                f"The verification desk requires additional information regarding your payment for "
+                f"<b>{html.escape(submission.get('service_name', submission['service']))}</b> "
+                f"(Ref: <code>{reference}</code>).\n\n"
+                f"Please verify that your transaction was successfully broadcast on the "
+                f"<b>{html.escape(submission.get('network', ''))}</b> network to PAWNS wallet "
+                f"<code>{html.escape(submission.get('wallet_address', ''))}</code>.\n\n"
+                "If your transaction failed or you have a corrected TXID, please reach out to PAWNS Support."
+            )
         req_buttons = []
         if is_http_url(support_url):
             req_buttons.append([InlineKeyboardButton("🛟 Contact PAWNS Support", url=support_url)])
@@ -5405,7 +5616,12 @@ def build_application(settings: Settings) -> Application:
             DURATION: [CallbackQueryHandler(select_duration, pattern=r"^duration:(2m|3m|6m|12m)$")],
             CONSENT: [CallbackQueryHandler(receive_consent, pattern=r"^consent:(yes|no)$")],
             SELECT_PAYMENT_METHOD: [CallbackQueryHandler(receive_payment_method, pattern=r"^paymethod:(crypto|naira)$")],
-            PAYMENT_DETAILS: [CallbackQueryHandler(receive_payment_button, pattern=r"^pay:(confirm|confirm_naira|cancel)$")],
+            PAYMENT_DETAILS: [
+                CallbackQueryHandler(
+                    receive_payment_button,
+                    pattern=r"^pay:(confirm|confirm_bingx_final|submit_txid_instead|back_to_crypto|confirm_naira|cancel)$",
+                )
+            ],
             AWAIT_TXID: [
                 MessageHandler(
                     filters.ALL & ~filters.COMMAND,
