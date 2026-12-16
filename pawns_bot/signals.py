@@ -159,7 +159,6 @@ async def show_signals_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) 
             [InlineKeyboardButton(f"🪙 Crypto Signals — ${p_crypto}/mo", callback_data="signals:select:signals_crypto")],
             [InlineKeyboardButton(f"💱 Forex Signals — ${p_forex}/mo", callback_data="signals:select:signals_forex")],
             [InlineKeyboardButton(f"💎 Complete Signals (Crypto + Forex) — ${p_complete}/mo", callback_data="signals:select:signals_complete")],
-            [InlineKeyboardButton("🔗 Affiliate Registration Status", callback_data="aff:hub")],
             [InlineKeyboardButton("⬅️ Back to Main Menu", callback_data="menu")],
         ]
     )

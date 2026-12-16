@@ -113,7 +113,7 @@ async def show_profile(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
             if isinstance(mat, datetime):
                 lines.append(f"• <b>Maturity Date:</b> {mat.strftime('%Y-%m-%d')}")
 
-    # Affiliate section (always shown if any affiliate submitted, or compact summary)
+    # Affiliate section (shown when member has Signals affiliate registrations)
     aff_badges = {
         "verified": "✅ Verified",
         "waived": "✅ Waived",
@@ -122,17 +122,15 @@ async def show_profile(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         "unregistered": "⚪ Not Registered",
     }
     aff_lines: list[str] = []
-    for pkey, pmeta in AFFILIATE_PARTNERS.items():
+    for pkey in AFFILIATE_PARTNERS:
         st = await get_user_affiliate_status(db, user.id, pkey)
         if st != "unregistered":
             aff_lines.append(f"• <b>{html.escape(pkey.title())}:</b> {aff_badges.get(st, st)}")
 
-    lines.append("")
-    lines.append("🔗 <b>AFFILIATE STATUS</b>")
     if aff_lines:
+        lines.append("")
+        lines.append("🔗 <b>SIGNALS AFFILIATE STATUS</b>")
         lines.extend(aff_lines)
-    else:
-        lines.append("• <i>No affiliate registrations submitted yet.</i>")
 
     buttons: list[list[InlineKeyboardButton]] = []
     upgradeable = find_upgradeable_subscription(active_subs)
@@ -140,7 +138,6 @@ async def show_profile(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         buttons.append(
             [InlineKeyboardButton("⬆️ Upgrade to Complete Signals Package", callback_data="signals:upgrade_complete", style="success")]
         )
-    buttons.append([InlineKeyboardButton("🔗 Manage Affiliate Registrations", callback_data="aff:hub")])
     buttons.append([InlineKeyboardButton("⬅️ Back to Main Menu", callback_data="menu")])
 
     await bot_mod.send_or_edit(update, "\n".join(lines), InlineKeyboardMarkup(buttons))

@@ -19,13 +19,6 @@ LOGGER = logging.getLogger("PAWNS.Affiliate")
 (AFFILIATE_PROOF_INPUT,) = range(70, 71)
 
 AFFILIATE_PARTNERS: dict[str, dict[str, Any]] = {
-    "academy": {
-        "name": "PAWNS Academy Partner Exchange/Broker",
-        "link_key": "academy_affiliate",
-        "fallback_link_key": "bingx",
-        "no_deposit_required": True,
-        "description": "Compulsory partner registration for PAWNS Academy onboarding (no deposit or trading-volume requirement).",
-    },
     "crypto": {
         "name": "PAWNS Crypto Exchange Partner (BingX)",
         "link_key": "bingx",
@@ -434,7 +427,6 @@ async def admin_affiliate_review(update: Update, context: ContextTypes.DEFAULT_T
     # Notify member with direct continuation button
     if new_status == "verified":
         continue_map = {
-            "academy": ("🎓 Continue to PAWNS Academy ($30)", "service:academy"),
             "crypto": ("📈 Subscribe to Signals", "service:signals"),
             "forex": ("📈 Subscribe to Signals", "service:signals"),
         }

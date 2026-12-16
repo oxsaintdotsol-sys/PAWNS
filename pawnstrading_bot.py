@@ -280,7 +280,6 @@ USER_COMMANDS = [
     BotCommand("academy", "PAWNS Academy ($30 admission)"),
     BotCommand("signals", "PAWNS Signals (Crypto, Forex & Complete)"),
     BotCommand("investment", "PAWNS Investment overview"),
-    BotCommand("affiliate", "Affiliate registration & status"),
     BotCommand("profile", "View your PAWNS member profile"),
     BotCommand("referral", "View referral program"),
     BotCommand("support", "Contact support (@Moyin_13)"),
@@ -1424,9 +1423,8 @@ def main_menu_keyboard(is_admin_user: bool = False) -> InlineKeyboardMarkup:
         [InlineKeyboardButton("💼 PAWNS Investment", callback_data="service:private")],
         [
             InlineKeyboardButton("👤 My Profile", callback_data="profile:view"),
-            InlineKeyboardButton("🔗 Affiliate Status", callback_data="aff:hub"),
+            InlineKeyboardButton("🤝 Referral Program", callback_data="referral"),
         ],
-        [InlineKeyboardButton("🤝 Referral Program", callback_data="referral")],
         [
             InlineKeyboardButton("ℹ️ About", callback_data="about"),
             InlineKeyboardButton("🛟 Support", callback_data="support"),
@@ -2423,8 +2421,8 @@ async def prompt_payment_method(update: Update, context: ContextTypes.DEFAULT_TY
         registration["payment_info"] = payment_info
     dur_label = registration.get("duration", DURATION_LABELS.get(dur_key, ""))
 
-    # Naira bank transfer is available for Forex & Complete Signal subscriptions
-    if service in ("forex_live", "forex_prop", "signals_forex", "signals_complete"):
+    # Naira bank transfer is available for Academy, Forex & Complete Signal subscriptions
+    if service in ("academy", "forex_live", "forex_prop", "signals_forex", "signals_complete"):
         text, keyboard = render_payment_method_screen(
             payment_info["service_name"],
             payment_info["amount"],
@@ -2436,7 +2434,7 @@ async def prompt_payment_method(update: Update, context: ContextTypes.DEFAULT_TY
             await update.effective_message.reply_text(text, parse_mode=ParseMode.HTML, reply_markup=keyboard)
         return SELECT_PAYMENT_METHOD
     else:
-        # Private investment, Academy, and Crypto Signals use Crypto (USDT / MEXC Internal)
+        # Private investment and Crypto Signals use Crypto (USDT / MEXC Internal)
         registration["payment_method"] = "crypto"
         text, keyboard = render_crypto_payment_screen(payment_info, track=track)
         if update.callback_query:
@@ -2454,7 +2452,7 @@ async def receive_payment_method(update: Update, context: ContextTypes.DEFAULT_T
     registration = context.user_data.get("registration", {})
     service = registration.get("service")
 
-    if method == "naira" and service not in ("forex_live", "forex_prop", "signals_forex", "signals_complete"):
+    if method == "naira" and service not in ("academy", "forex_live", "forex_prop", "signals_forex", "signals_complete"):
         await query.answer("Naira bank transfer is only available for Forex subscriptions.", show_alert=True)
         return SELECT_PAYMENT_METHOD
 
@@ -2666,8 +2664,8 @@ async def receive_payment_button(update: Update, context: ContextTypes.DEFAULT_T
     if data == "pay:confirm_naira":
         registration = context.user_data.get("registration", {})
         service = registration.get("service")
-        if service not in ("forex_live", "forex_prop", "signals_forex", "signals_complete"):
-            await query.answer("Naira bank transfer is only available for Forex subscriptions.", show_alert=True)
+        if service not in ("academy", "forex_live", "forex_prop", "signals_forex", "signals_complete"):
+            await query.answer("Naira bank transfer is only available for eligible services.", show_alert=True)
             return PAYMENT_DETAILS
         await query.edit_message_text(
             "📤 <b>Upload Payment Receipt</b>\n\n"
@@ -2838,8 +2836,8 @@ async def receive_naira_receipt(update: Update, context: ContextTypes.DEFAULT_TY
         await message.reply_text("Session expired. Please restart registration from /menu.")
         return ConversationHandler.END
 
-    if registration.get("service") not in ("forex_live", "forex_prop", "signals_forex", "signals_complete"):
-        await message.reply_text("⚠️ Naira payments are strictly accepted only for Forex services.")
+    if registration.get("service") not in ("academy", "forex_live", "forex_prop", "signals_forex", "signals_complete"):
+        await message.reply_text("⚠️ Naira payments are not enabled for this service.")
         return ConversationHandler.END
 
     payment_info = registration["payment_info"]
@@ -3629,7 +3627,7 @@ async def complete_payment_verification(
                 ]
             )
     elif service == "academy":
-        from pawns_bot.academy import activate_academy_student, get_academy_books_link
+        from pawns_bot.academy import activate_academy_student
         from pawns_bot.access_manager import provision_room_links_for_service
 
         room_links = await provision_room_links_for_service(context, "academy", reference)
@@ -3641,16 +3639,11 @@ async def complete_payment_verification(
             username=updated_sub.get("telegram_username"),
             payment_reference=reference,
             invite_link=acad_link if is_http_url(acad_link) else None,
-            books_acknowledged=bool(updated_sub.get("books_acknowledged", True)),
             activated_by=admin_user.id if admin_user else "admin",
         )
-        books_url, has_books_store = await get_academy_books_link(context)
         btns: list[list[InlineKeyboardButton]] = []
         if is_http_url(acad_link):
             btns.append([InlineKeyboardButton("🎓 Join PAWNS Academy Room", url=acad_link)])
-        if is_http_url(books_url):
-            book_lbl = "📚 Purchase Required PAWNS Books" if has_books_store else "📚 Order Required Books (Support)"
-            btns.append([InlineKeyboardButton(book_lbl, url=books_url)])
         btns.append([InlineKeyboardButton("👤 View My Profile", callback_data="profile:view")])
         btns.append([InlineKeyboardButton("⬅️ Main Menu", callback_data="menu")])
 
@@ -3661,7 +3654,7 @@ async def complete_payment_verification(
             f"(Ref: <code>{reference}</code>) has been verified!\n\n"
             f"🆔 <b>Student Registration ID:</b> <code>{html.escape(enr['student_id'])}</code>\n"
             f"🆔 <b>Member ID:</b> <code>{html.escape(enr['member_id'])}</code>\n\n"
-            "📚 <i>Reminder: Required PAWNS educational books are purchased separately via the button below.</i>"
+            "Welcome to PAWNS Academy!"
         )
         keyboard = InlineKeyboardMarkup(btns)
     elif service in ("signals_crypto", "signals_forex", "signals_complete"):
@@ -4369,7 +4362,7 @@ async def admin_panel_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         "• <code>/investorreport</code> — Send biweekly/maturity report by Investor ID\n"
         "• <code>/setroom &lt;academy|crypto|forex&gt; &lt;chat_id&gt;</code> — Set Telegram room ID\n"
         "• <code>/announcement</code> — Broadcast announcement to all users\n"
-        "• <code>/setlink &lt;key&gt; &lt;url&gt;</code> — Update links (<code>academy_books</code>, <code>bingx</code>, etc.)\n"
+        "• <code>/setlink &lt;key&gt; &lt;url&gt;</code> — Update links (<code>bingx</code>, <code>broker_1</code>, <code>support</code>, etc.)\n"
         "• <code>/setwallet</code> / <code>/setfee</code> / <code>/setnairarate</code> — Payment settings\n"
         "• <code>/checkexpiry</code> — Run subscription expiry &amp; room revocation now\n"
         "• <code>/audit</code> — Inspect audit trail"
@@ -6330,7 +6323,7 @@ def build_application(settings: Settings) -> Application:
     application.bot_data["db"] = db
     application.bot_data["admin_ids"] = set(settings.admin_chat_ids)
 
-    from pawns_bot.academy import academy_books_ack_start_payment, academy_enroll_start, show_academy
+    from pawns_bot.academy import academy_enroll_start, show_academy
     from pawns_bot.access_manager import handle_chat_join_request
     from pawns_bot.admin_dashboard import (
         admin_csv_export_callback,
@@ -6373,7 +6366,7 @@ def build_application(settings: Settings) -> Application:
     registration = ConversationHandler(
         entry_points=[
             CallbackQueryHandler(registration_start, pattern=r"^register:(private|crypto|forex_live|forex_prop|synthetic)$"),
-            CallbackQueryHandler(academy_books_ack_start_payment, pattern=r"^academy:books_ack$"),
+            CallbackQueryHandler(academy_enroll_start, pattern=r"^academy:enroll$"),
             CallbackQueryHandler(signals_select_start, pattern=r"^signals:select:(signals_crypto|signals_forex|signals_complete)$"),
             CallbackQueryHandler(signals_upgrade_start, pattern=r"^signals:upgrade_complete$"),
             CallbackQueryHandler(inv_apply_start, pattern=r"^inv_apply:start$"),
@@ -6432,7 +6425,7 @@ def build_application(settings: Settings) -> Application:
 
     affiliate_conv = ConversationHandler(
         entry_points=[
-            CallbackQueryHandler(affiliate_start, pattern=r"^aff:start:(academy|crypto|forex)$"),
+            CallbackQueryHandler(affiliate_start, pattern=r"^aff:start:(crypto|forex)$"),
         ],
         states={
             AFFILIATE_PROOF_INPUT: [
@@ -6623,7 +6616,6 @@ def build_application(settings: Settings) -> Application:
     # Global tracking middleware: ensure every user who interacts with bot is upserted into users
     application.add_handler(TypeHandler(Update, track_all_users_middleware), group=-1)
 
-    application.add_handler(CallbackQueryHandler(academy_enroll_start, pattern=r"^academy:enroll$"))
     application.add_handler(
         CallbackQueryHandler(
             admin_affiliate_review,

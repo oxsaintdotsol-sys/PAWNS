@@ -368,7 +368,7 @@ async def generate_csv_bytes(db: Any, dataset: str) -> tuple[str, bytes]:
                 u.get("registered_at", ""),
             ])
     elif dataset == "academy":
-        writer.writerow(["student_id", "member_id", "telegram_id", "username", "full_name", "status", "payment_reference", "books_acknowledged", "activated_at"])
+        writer.writerow(["student_id", "member_id", "telegram_id", "username", "full_name", "status", "payment_reference", "activated_at"])
         async for e in db.academy_enrollments.find({}):
             writer.writerow([
                 e.get("student_id", ""),
@@ -378,7 +378,6 @@ async def generate_csv_bytes(db: Any, dataset: str) -> tuple[str, bytes]:
                 e.get("full_name", ""),
                 e.get("status", ""),
                 e.get("payment_reference", ""),
-                e.get("books_acknowledged", ""),
                 e.get("activated_at", ""),
             ])
     elif dataset == "subscriptions":
@@ -486,7 +485,7 @@ async def admin_override_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE)
             "• <code>/override academy &lt;tg_id&gt; &lt;reason&gt;</code>\n"
             "• <code>/override signal &lt;tg_id&gt; &lt;crypto|forex|complete&gt; &lt;days&gt; &lt;reason&gt;</code>\n"
             "• <code>/override revoke &lt;tg_id&gt; &lt;academy|crypto|forex|complete|all&gt; &lt;reason&gt;</code>\n"
-            "• <code>/override affiliate &lt;tg_id&gt; &lt;academy|crypto|forex&gt; &lt;verified|waived|rejected&gt; &lt;reason&gt;</code>\n"
+            "• <code>/override affiliate &lt;tg_id&gt; &lt;crypto|forex&gt; &lt;verified|waived|rejected&gt; &lt;reason&gt;</code>\n"
             "• <code>/override investor &lt;investor_id&gt; &lt;active|inactive|matured&gt; &lt;reason&gt;</code>\n\n"
             "<i>All overrides require a reason and are permanently recorded in the audit log.</i>",
             parse_mode=ParseMode.HTML,
@@ -705,7 +704,7 @@ async def admin_override_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE)
     if action == "affiliate":
         if len(args) < 5:
             await update.effective_message.reply_text(
-                "Usage: <code>/override affiliate &lt;tg_id&gt; &lt;academy|crypto|forex&gt; &lt;verified|waived|rejected&gt; &lt;reason&gt;</code>",
+                "Usage: <code>/override affiliate &lt;tg_id&gt; &lt;crypto|forex&gt; &lt;verified|waived|rejected&gt; &lt;reason&gt;</code>",
                 parse_mode=ParseMode.HTML,
             )
             return

@@ -23,6 +23,7 @@ from telegram.ext import ConversationHandler
 from chain_verifier import BSC_USDT_CONTRACT, TRON_USDT_CONTRACT, verify_on_chain
 from pawnstrading_bot import (
     AWAIT_MEXC_PROOF,
+    SELECT_PAYMENT_METHOD,
     Database,
     Settings,
     admin_review_verify_entry,
@@ -37,10 +38,8 @@ from pawnstrading_bot import (
     utc_now,
 )
 from pawns_bot.academy import (
-    academy_books_ack_start_payment,
     academy_enroll_start,
     activate_academy_student,
-    get_academy_books_link,
     show_academy,
 )
 from pawns_bot.access_manager import handle_chat_join_request, user_has_active_room_access
@@ -277,11 +276,11 @@ class TestPAWNSSystemUpdate(unittest.IsolatedAsyncioTestCase):
         replay_state = await receive_mexc_proof(m_update, self.context)
         self.assertEqual(replay_state, AWAIT_MEXC_PROOF)
 
-    # 3. Unified Admin-Confirmed Affiliate + /profile
+    # 3. Unified Admin-Confirmed Affiliate (Signals Only) + /profile
     async def test_affiliate_submission_admin_approval_and_profile(self) -> None:
         uid = 7001
         await self.db.users.insert_one({"telegram_id": uid, "username": "affuser", "full_name": "Aff User"})
-        self.context.user_data["affiliate_flow"] = {"partner_key": "academy", "referral_link": "https://bingx.com/invite/ATQ29X/"}
+        self.context.user_data["affiliate_flow"] = {"partner_key": "crypto", "referral_link": "https://bingx.com/invite/ATQ29X/"}
 
         msg_upd = MagicMock()
         msg_upd.effective_user.id = uid
@@ -295,9 +294,9 @@ class TestPAWNSSystemUpdate(unittest.IsolatedAsyncioTestCase):
 
         st = await receive_affiliate_proof(msg_upd, self.context)
         self.assertEqual(st, ConversationHandler.END)
-        self.assertEqual(await get_user_affiliate_status(self.db, uid, "academy"), "pending")
+        self.assertEqual(await get_user_affiliate_status(self.db, uid, "crypto"), "pending")
 
-        aff_rec = await self.db.affiliate_submissions.find_one({"telegram_id": uid, "partner_key": "academy"})
+        aff_rec = await self.db.affiliate_submissions.find_one({"telegram_id": uid, "partner_key": "crypto"})
         self.assertIsNotNone(aff_rec)
 
         # Admin approves affiliate
@@ -309,9 +308,9 @@ class TestPAWNSSystemUpdate(unittest.IsolatedAsyncioTestCase):
         adm_upd.callback_query.message = MagicMock(photo=None, document=None, edit_text=AsyncMock())
         await admin_affiliate_review(adm_upd, self.context)
 
-        self.assertEqual(await get_user_affiliate_status(self.db, uid, "academy"), "verified")
+        self.assertEqual(await get_user_affiliate_status(self.db, uid, "crypto"), "verified")
 
-        # Check /profile displays member_id and verified affiliate
+        # Check /profile displays member_id and verified Signals affiliate without Affiliate Status button
         prof_upd = MagicMock()
         prof_upd.effective_user.id = uid
         prof_upd.effective_user.username = "affuser"
@@ -319,22 +318,44 @@ class TestPAWNSSystemUpdate(unittest.IsolatedAsyncioTestCase):
         prof_upd.callback_query = None
         prof_upd.effective_message.reply_text = AsyncMock()
         await show_profile(prof_upd, self.context)
-        prof_text = prof_upd.effective_message.reply_text.call_args.kwargs.get("text") or prof_upd.effective_message.reply_text.call_args[0][0]
+        prof_kwargs = prof_upd.effective_message.reply_text.call_args.kwargs
+        prof_text = prof_kwargs.get("text") or prof_upd.effective_message.reply_text.call_args[0][0]
+        prof_kb = prof_kwargs.get("reply_markup")
+        prof_labels = [btn.text for row in prof_kb.inline_keyboard for btn in row]
         self.assertIn("PWN-MEM-", prof_text)
-        self.assertIn("Academy:</b> ✅ Verified", prof_text)
+        self.assertIn("Crypto:</b> ✅ Verified", prof_text)
+        self.assertFalse(any("Affiliate" in lbl for lbl in prof_labels))
 
-    # 4. PAWNS Academy ($30, Student ID, Books Link Fallback)
-    async def test_academy_onboarding_student_id_and_books_fallback(self) -> None:
-        # Without academy_books set, falls back to support URL
-        url, is_store = await get_academy_books_link(self.context)
-        self.assertFalse(is_store)
-        self.assertIn("t.me/", url)
+    # 4. PAWNS Academy ($30, Direct Payment Crypto+Naira, No Affiliate Gate, No Books Mention)
+    async def test_academy_onboarding_direct_payment_and_student_id(self) -> None:
+        # Academy intro screen has no book mention and no affiliate requirement
+        intro_upd = MagicMock()
+        intro_upd.effective_user.id = 8001
+        intro_upd.effective_user.username = "newstudent"
+        intro_upd.effective_user.full_name = "New Student"
+        intro_upd.callback_query = None
+        intro_upd.effective_message.reply_text = AsyncMock()
+        await show_academy(intro_upd, self.context)
+        intro_text = intro_upd.effective_message.reply_text.call_args.kwargs.get("text") or intro_upd.effective_message.reply_text.call_args[0][0]
+        intro_kb = intro_upd.effective_message.reply_text.call_args.kwargs.get("reply_markup")
+        intro_labels = [btn.text for row in intro_kb.inline_keyboard for btn in row]
+        self.assertNotIn("book", intro_text.lower())
+        self.assertNotIn("affiliate", intro_text.lower())
+        self.assertTrue(any("Enroll in PAWNS Academy" in lbl for lbl in intro_labels))
 
-        # With academy_books configured, returns dedicated store link
-        await self.db.set_setting("academy_books", "https://selar.co/pawns-books", admin_id=123456789)
-        url2, is_store2 = await get_academy_books_link(self.context)
-        self.assertTrue(is_store2)
-        self.assertEqual(url2, "https://selar.co/pawns-books")
+        # Clicking academy:enroll goes directly to Crypto + Naira payment method selection
+        enroll_upd = MagicMock()
+        enroll_upd.effective_user.id = 8001
+        enroll_upd.effective_user.full_name = "New Student"
+        enroll_upd.callback_query.data = "academy:enroll"
+        enroll_upd.callback_query.answer = AsyncMock()
+        enroll_upd.callback_query.edit_message_text = AsyncMock()
+        pay_state = await academy_enroll_start(enroll_upd, self.context)
+        self.assertEqual(pay_state, SELECT_PAYMENT_METHOD)
+        pay_kb = enroll_upd.callback_query.edit_message_text.call_args.kwargs.get("reply_markup")
+        pay_cbs = [btn.callback_data for row in pay_kb.inline_keyboard for btn in row if btn.callback_data]
+        self.assertIn("paymethod:crypto", pay_cbs)
+        self.assertIn("paymethod:naira", pay_cbs)
 
         # Configure managed Academy room
         await self.db.set_setting("room_chat_id_academy", "-100111222333", admin_id=123456789)
@@ -351,13 +372,12 @@ class TestPAWNSSystemUpdate(unittest.IsolatedAsyncioTestCase):
                 "service_name": "PAWNS Academy",
                 "amount": "30",
                 "currency": "USD / USDT",
-                "books_acknowledged": True,
                 "payment_status": "PENDING",
                 "created_at": utc_now(),
             }
         )
 
-        # Admin clicks Verify -> auto-activates Academy & issues Student ID!
+        # Admin clicks Verify -> auto-activates Academy & issues Student ID (no book mention)
         verify_upd = MagicMock()
         verify_upd.effective_user.id = 123456789
         verify_upd.effective_user.full_name = "Admin One"
@@ -584,7 +604,7 @@ class TestPAWNSSystemUpdate(unittest.IsolatedAsyncioTestCase):
 
     # 7. Admin Dashboard Metrics, CSV Exports, /override & Main Menu Structure
     async def test_admin_dashboard_csv_exports_override_and_menu(self) -> None:
-        # Main menu removes Synthetic and keeps Referral Program
+        # Main menu removes Synthetic & Affiliate Status, keeps Referral Program
         kb = main_menu_keyboard(is_admin_user=True)
         labels = [btn.text for row in kb.inline_keyboard for btn in row]
         self.assertTrue(any("Academy" in l for l in labels))
@@ -592,8 +612,9 @@ class TestPAWNSSystemUpdate(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any("Referral Program" in l for l in labels))
         self.assertTrue(any("My Profile" in l for l in labels))
         self.assertFalse(any("Synthetic" in l for l in labels))
+        self.assertFalse(any("Affiliate" in l for l in labels))
 
-        # Manual Admin Override: Academy + Signal + Affiliate
+        # Manual Admin Override: Academy + Signal + Affiliate (Signals partner)
         ovr_upd = MagicMock()
         ovr_upd.effective_user.id = 123456789
         ovr_upd.effective_message.reply_text = AsyncMock()
@@ -606,9 +627,9 @@ class TestPAWNSSystemUpdate(unittest.IsolatedAsyncioTestCase):
         await admin_override_cmd(ovr_upd, self.context)
         self.assertIsNotNone(await self.db.subscriptions.find_one({"telegram_id": 5502, "service": "signals_complete"}))
 
-        self.context.args = ["affiliate", "5501", "academy", "waived", "Direct partner onboarding"]
+        self.context.args = ["affiliate", "5501", "crypto", "waived", "Direct partner onboarding"]
         await admin_override_cmd(ovr_upd, self.context)
-        self.assertEqual(await get_user_affiliate_status(self.db, 5501, "academy"), "waived")
+        self.assertEqual(await get_user_affiliate_status(self.db, 5501, "crypto"), "waived")
 
         # Dashboard metrics reflect all seeded records
         metrics = await collect_dashboard_metrics(self.db, self.context)
