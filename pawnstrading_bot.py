@@ -71,6 +71,7 @@ from telegram.ext import (
     Application,
     ApplicationBuilder,
     CallbackQueryHandler,
+    ChatJoinRequestHandler,
     CommandHandler,
     ContextTypes,
     ConversationHandler,
@@ -114,6 +115,7 @@ LOGGER = logging.getLogger("PAWNS")
 
 # Standalone conversation states
 (BINGX_UID_INPUT,) = range(10, 11)
+(AWAIT_MEXC_PROOF,) = range(11, 12)
 (INVESTOR_WITHDRAW_INPUT,) = range(20, 21)
 (INVESTOR_TERMINATE_INPUT,) = range(30, 31)
 (ADMIN_REPORT_INPUT,) = range(40, 41)
@@ -122,7 +124,12 @@ LOGGER = logging.getLogger("PAWNS")
 
 
 SERVICE_NAMES = {
-    "private": "PAWNS Private Investment",
+    "private": "PAWNS Investment",
+    "academy": "PAWNS Academy",
+    "signals_crypto": "PAWNS Crypto Signals",
+    "signals_forex": "PAWNS Forex Signals",
+    "signals_complete": "PAWNS Complete Signals Package (Crypto + Forex)",
+    # Legacy service keys retained for historical DB records & test compatibility
     "crypto": "Crypto Futures Trading",
     "forex_live": "Forex Live Account Trading",
     "forex_prop": "Forex Prop Firm Trading",
@@ -246,6 +253,11 @@ def get_trading_referral_tier(paid_count: int) -> tuple[Decimal, int, int | None
 
 LINK_SETTING_KEYS = {
     "bingx": "BINGX_URL",
+    "academy_affiliate": "ACADEMY_AFFILIATE_URL",
+    "academy_books": "ACADEMY_BOOKS_URL",
+    "academy_room": "ACADEMY_ROOM_URL",
+    "crypto_signals_room": "CRYPTO_SIGNALS_ROOM_URL",
+    "forex_signals_room": "FOREX_SIGNALS_ROOM_URL",
     "broker": "BROKER_URL",
     "prop": "PROP_FIRM_URL",
     "synthetic": "SYNTHETIC_URL",
@@ -265,29 +277,34 @@ LINK_SETTING_KEYS = {
 USER_COMMANDS = [
     BotCommand("start", "Start the bot"),
     BotCommand("menu", "Return to main menu"),
-    BotCommand("investment", "Open private investment"),
-    BotCommand("crypto", "Open crypto futures onboarding"),
-    BotCommand("forex", "Open forex onboarding"),
-    BotCommand("synthetic", "Open synthetic onboarding"),
+    BotCommand("academy", "PAWNS Academy ($30 admission)"),
+    BotCommand("signals", "PAWNS Signals (Crypto, Forex & Complete)"),
+    BotCommand("investment", "PAWNS Investment overview"),
+    BotCommand("affiliate", "Affiliate registration & status"),
+    BotCommand("profile", "View your PAWNS member profile"),
     BotCommand("referral", "View referral program"),
     BotCommand("support", "Contact support (@Moyin_13)"),
     BotCommand("terms", "View terms and risk disclosure"),
     BotCommand("about", "About PAWNS & official channel"),
     BotCommand("myid", "Check your Telegram ID & status"),
-    BotCommand("cancel", "Cancel current registration"),
+    BotCommand("cancel", "Cancel current action"),
 ]
 
 ADMIN_COMMANDS = [
     BotCommand("admin", "Admin Control Center"),
+    BotCommand("stats", "Dashboard overview & product metrics"),
+    BotCommand("report", "Export CSV reports"),
+    BotCommand("override", "Manual admin access override"),
+    BotCommand("toggleinvestment", "Enable/disable Investment onboarding"),
+    BotCommand("investorreport", "Send biweekly/maturity report to investor"),
+    BotCommand("setroom", "Configure managed Telegram room chat ID"),
     BotCommand("announcement", "Broadcast announcement to all users"),
-    BotCommand("stats", "Live platform statistics"),
     BotCommand("admins", "List authorized administrators"),
     BotCommand("addadmin", "Grant administrator privileges"),
     BotCommand("removeadmin", "Revoke administrator privileges"),
     BotCommand("settings", "View dynamic platform configuration"),
-    BotCommand("checkexpiry", "Check subscription expiries"),
+    BotCommand("checkexpiry", "Run subscription expiry & revocation check"),
     BotCommand("audit", "Inspect recent audit log"),
-    BotCommand("report", "Export transactions & reports"),
 ] + USER_COMMANDS
 
 
@@ -406,6 +423,14 @@ class Settings:
     prop_2_url: str = "https://www.nairaprop.com/?ref=USER1D63"
     prop_3_name: str = "Global Dollar Prop"
     prop_3_url: str = "https://example.com/dollarprop"
+    fee_academy: Decimal = Decimal("30")
+    fee_signals_crypto: Decimal = Decimal("10")
+    fee_signals_forex: Decimal = Decimal("15")
+    fee_signals_complete: Decimal = Decimal("20")
+    academy_chat_id: int | None = None
+    crypto_signals_chat_id: int | None = None
+    forex_signals_chat_id: int | None = None
+    data_encryption_key: str = ""
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -421,7 +446,7 @@ class Settings:
             mongo_uri = ""
 
         try:
-            minimum = Decimal(os.getenv("MINIMUM_INVESTMENT", "500"))
+            minimum = Decimal(os.getenv("MINIMUM_INVESTMENT", "100"))
             commission = Decimal(os.getenv("REFERRAL_COMMISSION_PERCENT", "10"))
         except InvalidOperation as exc:
             raise RuntimeError("MINIMUM_INVESTMENT and REFERRAL_COMMISSION_PERCENT must be numbers") from exc
@@ -436,8 +461,26 @@ class Settings:
             fee_forex_live = Decimal(os.getenv("FOREX_LIVE_FEE", "50"))
             fee_forex_prop = Decimal(os.getenv("FOREX_PROP_FEE", "50"))
             fee_synthetic = Decimal(os.getenv("SYNTHETIC_FEE", "20"))
+            fee_academy = Decimal(os.getenv("ACADEMY_FEE", "30"))
+            fee_signals_crypto = Decimal(os.getenv("SIGNALS_CRYPTO_FEE", "10"))
+            fee_signals_forex = Decimal(os.getenv("SIGNALS_FOREX_FEE", "15"))
+            fee_signals_complete = Decimal(os.getenv("SIGNALS_COMPLETE_FEE", "20"))
         except InvalidOperation as exc:
-            raise RuntimeError("Service fees (CRYPTO_FEE, FOREX_LIVE_FEE, etc.) must be numbers") from exc
+            raise RuntimeError("Service fees (ACADEMY_FEE, SIGNALS_CRYPTO_FEE, etc.) must be numbers") from exc
+
+        def _parse_opt_int(env_key: str) -> int | None:
+            v = os.getenv(env_key, "").strip()
+            if not v:
+                return None
+            try:
+                return int(v)
+            except ValueError:
+                return None
+
+        academy_chat_id = _parse_opt_int("ACADEMY_CHAT_ID")
+        crypto_signals_chat_id = _parse_opt_int("CRYPTO_SIGNALS_CHAT_ID")
+        forex_signals_chat_id = _parse_opt_int("FOREX_SIGNALS_CHAT_ID")
+        data_encryption_key = os.getenv("DATA_ENCRYPTION_KEY", "").strip()
 
         instructions_invest = os.getenv(
             "PAYMENT_INSTRUCTIONS_INVESTMENT",
@@ -557,6 +600,14 @@ class Settings:
             prop_2_url=prop_2_url,
             prop_3_name=prop_3_name,
             prop_3_url=prop_3_url,
+            fee_academy=fee_academy,
+            fee_signals_crypto=fee_signals_crypto,
+            fee_signals_forex=fee_signals_forex,
+            fee_signals_complete=fee_signals_complete,
+            academy_chat_id=academy_chat_id,
+            crypto_signals_chat_id=crypto_signals_chat_id,
+            forex_signals_chat_id=forex_signals_chat_id,
+            data_encryption_key=data_encryption_key,
         )
 
 
@@ -815,6 +866,12 @@ class Database:
             self.reports = self.db.reports
             self.bingx_verifications = self.db.bingx_verifications
             self.terminations = self.db.terminations
+            self.counters = self.db.counters
+            self.academy_enrollments = self.db.academy_enrollments
+            self.affiliate_submissions = self.db.affiliate_submissions
+            self.legal_consents = self.db.legal_consents
+            self.investments = self.db.investments
+            self.investor_reports = self.db.investor_reports
         else:
             self._init_memory_db()
 
@@ -832,6 +889,12 @@ class Database:
         self.reports = InMemoryCollection("reports")
         self.bingx_verifications = InMemoryCollection("bingx_verifications")
         self.terminations = InMemoryCollection("terminations")
+        self.counters = InMemoryCollection("counters")
+        self.academy_enrollments = InMemoryCollection("academy_enrollments")
+        self.affiliate_submissions = InMemoryCollection("affiliate_submissions")
+        self.legal_consents = InMemoryCollection("legal_consents")
+        self.investments = InMemoryCollection("investments")
+        self.investor_reports = InMemoryCollection("investor_reports")
 
     async def initialize(self) -> None:
         if self.is_memory_mode:
@@ -861,6 +924,20 @@ class Database:
             await self.reports.create_index("reference", unique=True)
             await self.bingx_verifications.create_index("telegram_id")
             await self.terminations.create_index("reference", unique=True)
+            await self.users.create_index("member_id", sparse=True)
+            await self.users.create_index("student_id", sparse=True)
+            await self.users.create_index("investor_id", sparse=True)
+            await self.academy_enrollments.create_index("student_id", unique=True)
+            await self.academy_enrollments.create_index("telegram_id")
+            await self.affiliate_submissions.create_index("reference", unique=True)
+            await self.affiliate_submissions.create_index([("telegram_id", ASCENDING), ("partner_key", ASCENDING)])
+            await self.legal_consents.create_index("reference", unique=True)
+            await self.legal_consents.create_index("telegram_id")
+            await self.investments.create_index("investor_id", unique=True)
+            await self.investments.create_index("telegram_id")
+            await self.investor_reports.create_index("reference", unique=True)
+            await self.investor_reports.create_index("investor_id")
+            await self.submissions.create_index("mexc_transfer_id", sparse=True)
             LOGGER.info("Connected to MongoDB successfully; database indexes ready")
 
             # Populate paid_users from verified submissions
@@ -1005,8 +1082,32 @@ class Database:
         )
         return paid_doc or {}
 
+    async def next_sequence_id(self, prefix: str, counter_name: str, width: int = 5) -> str:
+        """Atomically increment and format a unique human-readable identifier (e.g., PWN-ACA-00001)."""
+        doc = await self.counters.find_one_and_update(
+            {"_id": counter_name},
+            {"$inc": {"seq": 1}},
+            upsert=True,
+            return_document=ReturnDocument.AFTER,
+        )
+        seq = int((doc or {}).get("seq", 1))
+        return f"{prefix}-{seq:0{width}d}"
+
+    async def ensure_member_id(self, telegram_id: int) -> str:
+        """Return existing member_id for a user or atomically generate and attach one."""
+        existing = await self.users.find_one({"telegram_id": telegram_id})
+        if existing and existing.get("member_id"):
+            return str(existing["member_id"])
+        member_id = await self.next_sequence_id("PWN-MEM", "member_id", width=5)
+        await self.users.update_one(
+            {"telegram_id": telegram_id},
+            {"$set": {"member_id": member_id}},
+            upsert=True,
+        )
+        return member_id
+
     async def sync_paid_users_from_submissions(self) -> int:
-        """Self-healing: populate paid_users from verified submissions."""
+        """Self-healing: populate paid_users from verified submissions without duplicating history entries."""
         synced = 0
         try:
             cursor = self.submissions.find({"payment_status": {"$in": ["VERIFIED ✅", "Verified"]}})
@@ -1015,7 +1116,12 @@ class Database:
                 ref = sub.get("reference")
                 if not tid or not ref:
                     continue
-                admin_id = sub.get("admin_verification_status", {}).get("admin_id", "system")
+                existing_paid = await self.paid_users.find_one({"telegram_id": tid})
+                if existing_paid:
+                    history = existing_paid.get("payment_history") or []
+                    if any(item.get("reference") == ref for item in history):
+                        continue
+                admin_id = sub.get("admin_verification_status", {}).get("reviewed_by") or sub.get("admin_verification_status", {}).get("admin_id", "system")
                 invite_link = sub.get("invite_link")
                 await self.record_paid_user(sub, verified_by=admin_id, invite_link=invite_link)
                 synced += 1
@@ -1078,6 +1184,7 @@ async def get_service_payment_info(
     investment_amount: str | None = None,
     duration: str | None = None,
     track: str | None = None,
+    override_amount: str | None = None,
 ) -> dict[str, Any]:
     db = get_db(context)
     settings = get_settings(context)
@@ -1089,7 +1196,7 @@ async def get_service_payment_info(
             settings.payment_instructions_investment,
         )
         currency = "USDT"
-        amount = investment_amount or str(settings.minimum_investment)
+        amount = override_amount or investment_amount or str(settings.minimum_investment)
     else:
         wallet = await db.get_setting("trading_wallet", settings.trading_wallet)
         network = await db.get_setting("trading_network", settings.trading_network)
@@ -1098,7 +1205,17 @@ async def get_service_payment_info(
             settings.payment_instructions_trading,
         )
         currency = "USD / USDT"
-        if duration is None:
+        if override_amount is not None:
+            amount = str(override_amount)
+        elif service == "academy":
+            amount = await db.get_setting("fee_academy", str(getattr(settings, "fee_academy", Decimal("30"))))
+        elif service == "signals_crypto":
+            amount = await db.get_setting("fee_signals_crypto", str(getattr(settings, "fee_signals_crypto", Decimal("10"))))
+        elif service == "signals_forex":
+            amount = await db.get_setting("fee_signals_forex", str(getattr(settings, "fee_signals_forex", Decimal("15"))))
+        elif service == "signals_complete":
+            amount = await db.get_setting("fee_signals_complete", str(getattr(settings, "fee_signals_complete", Decimal("20"))))
+        elif duration is None:
             if service == "crypto":
                 amount = await db.get_setting("fee_crypto", str(settings.fee_crypto))
             elif service == "forex_live":
@@ -1193,7 +1310,8 @@ def render_crypto_payment_screen(
             "Sending funds through another network may result in loss of funds."
         )
     buttons = [
-        [InlineKeyboardButton("💳 I've Made Payment", callback_data="pay:confirm")],
+        [InlineKeyboardButton("💳 I've Made Payment (Submit TXID)", callback_data="pay:confirm")],
+        [InlineKeyboardButton("🏦 MEXC User? Submit Internal Transfer ID / Receipt", callback_data="pay:mexc_internal")],
         [InlineKeyboardButton("📋 Copy Wallet Address", copy_text=CopyTextButton(text=payment_info["wallet"]))],
         [InlineKeyboardButton("❌ Cancel", callback_data="pay:cancel")],
     ]
@@ -1301,10 +1419,13 @@ def referral_id_for(telegram_id: int, secret: str) -> str:
 
 def main_menu_keyboard(is_admin_user: bool = False) -> InlineKeyboardMarkup:
     buttons = [
-        [InlineKeyboardButton("♟️ Private Investment", callback_data="service:private")],
-        [InlineKeyboardButton("📈 Crypto Futures", callback_data="service:crypto")],
-        [InlineKeyboardButton("💱 Forex Trading", callback_data="service:forex")],
-        [InlineKeyboardButton("📊 Synthetic Trading (Coming Soon)", callback_data="service:synthetic")],
+        [InlineKeyboardButton("🎓 PAWNS Academy ($30)", callback_data="service:academy")],
+        [InlineKeyboardButton("📈 PAWNS Signals (Crypto • Forex • Complete)", callback_data="service:signals")],
+        [InlineKeyboardButton("💼 PAWNS Investment", callback_data="service:private")],
+        [
+            InlineKeyboardButton("👤 My Profile", callback_data="profile:view"),
+            InlineKeyboardButton("🔗 Affiliate Status", callback_data="aff:hub"),
+        ],
         [InlineKeyboardButton("🤝 Referral Program", callback_data="referral")],
         [
             InlineKeyboardButton("ℹ️ About", callback_data="about"),
@@ -1359,6 +1480,8 @@ async def ensure_user(update: Update, context: ContextTypes.DEFAULT_TYPE) -> dic
         user,
         referral_id_for(user.id, settings.referral_secret),
     )
+    if user_doc and not user_doc.get("member_id"):
+        user_doc["member_id"] = await db.ensure_member_id(user.id)
     is_env_admin = user.id in settings.admin_chat_ids
     if is_env_admin:
         if not user_doc.get("is_admin"):
@@ -1434,6 +1557,12 @@ async def get_link(context: ContextTypes.DEFAULT_TYPE, short_key: str) -> str:
 
 
 async def show_private(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    from pawns_bot.investment import show_investment_hub
+
+    await show_investment_hub(update, context)
+
+
+async def show_private_legacy(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     user = update.effective_user
     db = get_db(context)
     user_doc = await db.users.find_one({"telegram_id": user.id}) if user else None
@@ -1920,20 +2049,43 @@ async def not_configured(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
 
 async def route_menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     data = update.callback_query.data
+    from pawns_bot.academy import show_academy
+    from pawns_bot.admin_dashboard import (
+        admin_report_menu,
+        render_admin_investment_desk,
+        render_admin_payment_history,
+    )
+    from pawns_bot.affiliate import show_affiliate_hub
+    from pawns_bot.investment import admin_toggle_investment_cmd
+    from pawns_bot.profile import show_profile
+    from pawns_bot.signals import show_signals_menu
+
+    if data.startswith("admin:payments:"):
+        try:
+            page = int(data.split(":", 2)[2])
+        except ValueError:
+            page = 0
+        await render_admin_payment_history(update, context, page=page)
+        return
+
     routes = {
         "menu": show_main_menu,
+        "service:academy": show_academy,
+        "service:signals": show_signals_menu,
         "service:private": show_private,
         "service:plans": show_plans,
-        "service:crypto": show_crypto,
+        "service:crypto": show_signals_menu,
         "crypto:fees": show_crypto_fees,
         "crypto:bingx_start": show_crypto_bingx,
         "crypto:standard_start": show_crypto_standard,
-        "service:forex": show_forex,
+        "service:forex": show_signals_menu,
         "service:forex_live": show_forex_live,
         "service:forex_prop": show_forex_prop,
         "forex_live:durations": lambda u, c: show_forex_durations(u, c, "live"),
         "forex_prop:durations": lambda u, c: show_forex_durations(u, c, "prop"),
         "service:synthetic": show_synthetic,
+        "profile:view": show_profile,
+        "aff:hub": show_affiliate_hub,
         "about": show_about,
         "support": show_support,
         "terms": show_terms,
@@ -1944,6 +2096,9 @@ async def route_menu_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
         "admin:menu": lambda u, c: admin_panel_menu(u, c),
         "admin:stats": lambda u, c: admin_stats(u, c),
         "admin:pending": lambda u, c: admin_pending_callback(u, c),
+        "admin:investments": lambda u, c: render_admin_investment_desk(u, c),
+        "admin:reports_menu": lambda u, c: admin_report_menu(u, c),
+        "admin:inv_toggle:menu": lambda u, c: admin_toggle_investment_cmd(u, c),
         "admin:settings_view": lambda u, c: admin_settings_view(u, c),
         "admin:manage": lambda u, c: admin_manage_callback(u, c),
         "admin:audit": lambda u, c: admin_audit_callback(u, c),
@@ -2254,18 +2409,22 @@ async def prompt_payment_method(update: Update, context: ContextTypes.DEFAULT_TY
     track = registration.get("track", "standard")
     inv_amt = registration.get("investment_amount")
 
-    payment_info = await get_service_payment_info(
-        context,
-        service,
-        investment_amount=inv_amt,
-        duration=dur_key,
-        track=track,
-    )
-    registration["payment_info"] = payment_info
+    existing_info = registration.get("payment_info")
+    if existing_info and registration.get("is_upgrade"):
+        payment_info = existing_info
+    else:
+        payment_info = await get_service_payment_info(
+            context,
+            service,
+            investment_amount=inv_amt,
+            duration=dur_key,
+            track=track,
+        )
+        registration["payment_info"] = payment_info
     dur_label = registration.get("duration", DURATION_LABELS.get(dur_key, ""))
 
-    # Naira bank transfer is strictly only available for Forex payments
-    if service in ("forex_live", "forex_prop"):
+    # Naira bank transfer is available for Forex & Complete Signal subscriptions
+    if service in ("forex_live", "forex_prop", "signals_forex", "signals_complete"):
         text, keyboard = render_payment_method_screen(
             payment_info["service_name"],
             payment_info["amount"],
@@ -2277,7 +2436,7 @@ async def prompt_payment_method(update: Update, context: ContextTypes.DEFAULT_TY
             await update.effective_message.reply_text(text, parse_mode=ParseMode.HTML, reply_markup=keyboard)
         return SELECT_PAYMENT_METHOD
     else:
-        # Private investment and crypto futures are strictly Crypto (USDT)
+        # Private investment, Academy, and Crypto Signals use Crypto (USDT / MEXC Internal)
         registration["payment_method"] = "crypto"
         text, keyboard = render_crypto_payment_screen(payment_info, track=track)
         if update.callback_query:
@@ -2295,7 +2454,7 @@ async def receive_payment_method(update: Update, context: ContextTypes.DEFAULT_T
     registration = context.user_data.get("registration", {})
     service = registration.get("service")
 
-    if method == "naira" and service not in ("forex_live", "forex_prop"):
+    if method == "naira" and service not in ("forex_live", "forex_prop", "signals_forex", "signals_complete"):
         await query.answer("Naira bank transfer is only available for Forex subscriptions.", show_alert=True)
         return SELECT_PAYMENT_METHOD
 
@@ -2489,10 +2648,25 @@ async def receive_payment_button(update: Update, context: ContextTypes.DEFAULT_T
         context.user_data.pop("registration", None)
         return ConversationHandler.END
 
+    if data == "pay:mexc_internal":
+        registration = context.user_data.get("registration", {})
+        payment_info = registration.get("payment_info", {})
+        await query.edit_message_text(
+            "🏦 <b>MEXC INTERNAL TRANSFER SUBMISSION</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+            f"<b>Service:</b> {html.escape(payment_info.get('service_name', 'PAWNS Service'))}\n"
+            f"<b>Amount:</b> ${html.escape(str(payment_info.get('amount', '')))} USD\n\n"
+            "💡 <i>Transfers sent from a MEXC account to our MEXC deposit address are processed internally and do not produce an on-chain TXID.</i>\n\n"
+            "Please send your <b>MEXC Internal Transfer ID</b> (as text) and/or upload a <b>screenshot photo of your completed MEXC transfer receipt</b> (you can include the Transfer ID in the photo caption).\n\n"
+            "⚠️ <i>Do not send passwords, seed phrases, or 2FA codes. Send /cancel to return to the menu.</i>",
+            parse_mode=ParseMode.HTML,
+        )
+        return AWAIT_MEXC_PROOF
+
     if data == "pay:confirm_naira":
         registration = context.user_data.get("registration", {})
         service = registration.get("service")
-        if service not in ("forex_live", "forex_prop"):
+        if service not in ("forex_live", "forex_prop", "signals_forex", "signals_complete"):
             await query.answer("Naira bank transfer is only available for Forex subscriptions.", show_alert=True)
             return PAYMENT_DETAILS
         await query.edit_message_text(
@@ -2504,6 +2678,148 @@ async def receive_payment_button(update: Update, context: ContextTypes.DEFAULT_T
         return AWAIT_NAIRA_RECEIPT
 
     return PAYMENT_DETAILS
+
+
+async def receive_mexc_proof(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    """Handle MEXC internal transfer submissions (Transfer ID text and/or screenshot receipt)."""
+    message = update.effective_message
+    registration = context.user_data.get("registration")
+    if not registration or "payment_info" not in registration:
+        await message.reply_text("Session expired. Please restart from /menu.")
+        return ConversationHandler.END
+
+    raw_text = (message.text or message.caption or "").strip()
+    if raw_text and FORBIDDEN_SECRET_RE.search(raw_text):
+        await message.reply_text(
+            "⚠️ Security Notice: Do not send passwords, seed phrases, private keys, or 2FA codes. "
+            "Send only your MEXC Internal Transfer ID or transfer receipt screenshot."
+        )
+        return AWAIT_MEXC_PROOF
+
+    file_id: str | None = None
+    file_type: str | None = None
+    if message.photo:
+        file_id = message.photo[-1].file_id
+        file_type = "photo"
+    elif message.document:
+        file_id = message.document.file_id
+        file_type = "document"
+
+    if not raw_text and not file_id:
+        await message.reply_text(
+            "❌ Please send your MEXC Internal Transfer ID as text, or upload a screenshot photo/document of your MEXC transfer receipt."
+        )
+        return AWAIT_MEXC_PROOF
+
+    if raw_text and not file_id and len(raw_text) < 4:
+        await message.reply_text("❌ Transfer ID looks too short. Please enter your full MEXC Internal Transfer ID or attach a screenshot.")
+        return AWAIT_MEXC_PROOF
+
+    db = get_db(context)
+    mexc_transfer_id = clip(raw_text, 120) if raw_text else ""
+    if mexc_transfer_id:
+        dup = await db.submissions.find_one(
+            {
+                "mexc_transfer_id": mexc_transfer_id,
+                "payment_status": {"$in": ["PENDING", "VERIFIED ✅", "Verified"]},
+            }
+        )
+        if dup:
+            await message.reply_text(
+                "⚠️ This MEXC Internal Transfer ID has already been submitted. "
+                "Please await administrator verification or contact support.",
+                reply_markup=main_menu_keyboard(is_admin_user=is_admin_user(update.effective_user.id, context)),
+            )
+            return AWAIT_MEXC_PROOF
+
+    user = update.effective_user
+    payment_info = registration["payment_info"]
+    reference = make_reference()
+    now = utc_now()
+    user_doc = await db.users.find_one({"telegram_id": user.id})
+
+    submission = {
+        "reference": reference,
+        "telegram_id": user.id,
+        "telegram_username": user.username,
+        "full_name": registration.get("full_name", user.full_name),
+        "service": payment_info["service"],
+        "service_name": payment_info["service_name"],
+        "duration_key": registration.get("duration_key", "1m"),
+        "track": registration.get("track", "standard"),
+        "is_upgrade": bool(registration.get("is_upgrade", False)),
+        "upgrade_from_reference": registration.get("upgrade_from_reference"),
+        "upgrade_from_service": registration.get("upgrade_from_service"),
+        "preserve_expires_at": registration.get("preserve_expires_at"),
+        "consent_reference": registration.get("consent_reference"),
+        "books_acknowledged": bool(registration.get("books_acknowledged", False)),
+        "amount": str(payment_info["amount"]),
+        "currency": payment_info.get("currency", "USDT"),
+        "network": f"MEXC Internal ({payment_info.get('network', 'USDT')})",
+        "wallet_address": payment_info["wallet"],
+        "txid": f"MEXC_INTERNAL:{mexc_transfer_id}" if mexc_transfer_id else "MEXC_INTERNAL_RECEIPT",
+        "mexc_transfer_id": mexc_transfer_id,
+        "receipt_file_id": file_id,
+        "receipt_file_type": file_type,
+        "payment_method": "mexc_internal",
+        "explorer_url": "",
+        "chain_verification": {
+            "status": "internal_transfer",
+            "details": "MEXC Internal Transfer (No On-Chain Hash — verify in MEXC deposit history)",
+            "checked_at": now,
+        },
+        "selected_plan": {
+            key: registration[key]
+            for key in ("investment_amount", "risk_category", "duration", "proposed_return")
+            if key in registration
+        },
+        "payment_status": "PENDING",
+        "admin_verification_status": {
+            "decision": "Pending",
+            "reviewed_by": None,
+            "reviewed_at": None,
+            "note": "",
+        },
+        "onboarding_status": "Pending",
+        "created_at": now,
+        "updated_at": now,
+        "referred_by": user_doc.get("referred_by") if user_doc else None,
+    }
+
+    await db.submissions.insert_one(submission)
+    await db.users.update_one(
+        {"telegram_id": user.id},
+        {
+            "$set": {
+                "full_name": registration.get("full_name", user.full_name),
+                "selected_service": payment_info["service"],
+                "last_submission_reference": reference,
+                "updated_at": now,
+            }
+        },
+    )
+    await db.audit.insert_one(
+        {"action": "mexc_internal_payment_submitted", "reference": reference, "telegram_id": user.id, "created_at": now}
+    )
+
+    await message.reply_text(
+        "⏳ <b>Payment Status: PENDING ADMIN VERIFICATION</b>\n"
+        "━━━━━━━━━━━━━━━━━━━━━━\n"
+        f"<b>Reference:</b> <code>{reference}</code>\n"
+        f"<b>Service:</b> {html.escape(payment_info['service_name'])}\n"
+        f"<b>Amount:</b> ${html.escape(str(payment_info['amount']))} USD\n"
+        "<b>Method:</b> MEXC Internal Transfer\n"
+        + (f"<b>Transfer ID:</b> <code>{html.escape(mexc_transfer_id)}</code>\n" if mexc_transfer_id else "")
+        + ("<b>Receipt Attached:</b> Yes ✅\n" if file_id else "")
+        + "\nYour MEXC internal transfer proof has been sent to our administrators. "
+        "Once verified, your access will be activated automatically.",
+        parse_mode=ParseMode.HTML,
+        reply_markup=main_menu_keyboard(is_admin_user=is_admin_user(user.id, context)),
+    )
+
+    await notify_admins_mexc(context, submission)
+    context.user_data.pop("registration", None)
+    return ConversationHandler.END
 
 
 async def receive_naira_receipt(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
@@ -2522,7 +2838,7 @@ async def receive_naira_receipt(update: Update, context: ContextTypes.DEFAULT_TY
         await message.reply_text("Session expired. Please restart registration from /menu.")
         return ConversationHandler.END
 
-    if registration.get("service") not in ("forex_live", "forex_prop"):
+    if registration.get("service") not in ("forex_live", "forex_prop", "signals_forex", "signals_complete"):
         await message.reply_text("⚠️ Naira payments are strictly accepted only for Forex services.")
         return ConversationHandler.END
 
@@ -2550,6 +2866,10 @@ async def receive_naira_receipt(update: Update, context: ContextTypes.DEFAULT_TY
         "service_name": payment_info["service_name"],
         "duration_key": registration.get("duration_key", "1m"),
         "track": registration.get("track", "standard"),
+        "is_upgrade": bool(registration.get("is_upgrade", False)),
+        "upgrade_from_reference": registration.get("upgrade_from_reference"),
+        "upgrade_from_service": registration.get("upgrade_from_service"),
+        "preserve_expires_at": registration.get("preserve_expires_at"),
         "amount": str(usd_amount),
         "currency": "USD",
         "payment_method": "naira",
@@ -2678,6 +2998,12 @@ async def receive_txid(update: Update, context: ContextTypes.DEFAULT_TYPE) -> in
         "service_name": payment_info["service_name"],
         "duration_key": registration.get("duration_key", "1m"),
         "track": registration.get("track", "standard"),
+        "is_upgrade": bool(registration.get("is_upgrade", False)),
+        "upgrade_from_reference": registration.get("upgrade_from_reference"),
+        "upgrade_from_service": registration.get("upgrade_from_service"),
+        "preserve_expires_at": registration.get("preserve_expires_at"),
+        "consent_reference": registration.get("consent_reference"),
+        "books_acknowledged": bool(registration.get("books_acknowledged", False)),
         "bingx_uid": bingx_uid,
         "amount": str(payment_info["amount"]),
         "currency": payment_info["currency"],
@@ -2774,6 +3100,25 @@ def admin_submission_text(submission: dict[str, Any]) -> str:
             + ("\n".join(plan_lines) + "\n" if plan_lines else "")
             + f"<b>Payment Status:</b> <b>{html.escape(submission.get('payment_status', 'PENDING'))}</b>\n"
             f"<b>Onboarding Status:</b> {html.escape(submission.get('onboarding_status', 'Pending'))}"
+        )
+
+    if submission.get("payment_method") == "mexc_internal":
+        mexc_id = submission.get("mexc_transfer_id") or "See attached receipt"
+        return (
+            "🏦 <b>PAWNS MEXC INTERNAL TRANSFER VERIFICATION REQUIRED</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+            f"<b>Reference:</b> <code>{html.escape(submission['reference'])}</code>\n"
+            f"<b>User:</b> {html.escape(submission.get('full_name', 'Unknown'))}\n"
+            f"<b>Telegram:</b> {html.escape(username_text)}\n"
+            f"<b>Telegram ID:</b> <code>{submission['telegram_id']}</code>\n"
+            f"<b>Service:</b> {html.escape(submission.get('service_name', submission.get('service', '')))}\n"
+            f"<b>Amount:</b> ${html.escape(str(submission.get('amount', '')))} {html.escape(submission.get('currency', 'USDT'))}\n"
+            "<b>Payment Method:</b> MEXC Internal Transfer (No On-Chain Hash)\n"
+            f"<b>MEXC Transfer ID / Note:</b> <code>{html.escape(str(mexc_id))}</code>\n"
+            f"<b>Destination Address:</b> <code>{html.escape(submission.get('wallet_address', ''))}</code>\n"
+            + ("\n".join(plan_lines) + "\n" if plan_lines else "")
+            + f"<b>Payment Status:</b> <b>{html.escape(submission.get('payment_status', 'PENDING'))}</b>\n\n"
+            "ℹ️ <i>Verify directly inside the PAWNS MEXC deposit history (internal transfers have no blockchain hash).</i>"
         )
 
     if submission.get("payment_method") == "bingx_internal":
@@ -2912,12 +3257,11 @@ async def broadcast_admin_review_update(
 
 
 async def notify_admins(context: ContextTypes.DEFAULT_TYPE, submission: dict[str, Any]) -> None:
-    settings = get_settings(context)
     db = get_db(context)
     reference = submission["reference"]
     keyboard = make_admin_submission_keyboard(reference)
     admin_messages: list[dict[str, Any]] = []
-    for admin_id in settings.admin_chat_ids:
+    for admin_id in get_admin_ids(context):
         try:
             msg = await context.bot.send_message(
                 chat_id=admin_id,
@@ -2929,6 +3273,55 @@ async def notify_admins(context: ContextTypes.DEFAULT_TYPE, submission: dict[str
             admin_messages.append({"chat_id": admin_id, "message_id": msg.message_id, "is_caption": False})
         except (Forbidden, BadRequest, TelegramError) as exc:
             LOGGER.error("Could not notify admin %s: %s", admin_id, exc)
+
+    if admin_messages:
+        await db.submissions.update_one(
+            {"reference": reference},
+            {"$set": {"admin_messages": admin_messages}},
+        )
+
+
+async def notify_admins_mexc(context: ContextTypes.DEFAULT_TYPE, submission: dict[str, Any]) -> None:
+    """Dispatch MEXC Internal Transfer verification cards (with photo/doc if provided) to all admins."""
+    db = get_db(context)
+    reference = submission["reference"]
+    keyboard = make_admin_submission_keyboard(reference)
+    text = admin_submission_text(submission)
+    file_id = submission.get("receipt_file_id")
+    file_type = submission.get("receipt_file_type")
+    admin_messages: list[dict[str, Any]] = []
+
+    for admin_id in get_admin_ids(context):
+        try:
+            if file_id and file_type == "photo":
+                msg = await context.bot.send_photo(
+                    chat_id=admin_id,
+                    photo=file_id,
+                    caption=text,
+                    parse_mode=ParseMode.HTML,
+                    reply_markup=keyboard,
+                )
+                admin_messages.append({"chat_id": admin_id, "message_id": msg.message_id, "is_caption": True})
+            elif file_id and file_type == "document":
+                msg = await context.bot.send_document(
+                    chat_id=admin_id,
+                    document=file_id,
+                    caption=text,
+                    parse_mode=ParseMode.HTML,
+                    reply_markup=keyboard,
+                )
+                admin_messages.append({"chat_id": admin_id, "message_id": msg.message_id, "is_caption": True})
+            else:
+                msg = await context.bot.send_message(
+                    chat_id=admin_id,
+                    text=text,
+                    parse_mode=ParseMode.HTML,
+                    reply_markup=keyboard,
+                    disable_web_page_preview=True,
+                )
+                admin_messages.append({"chat_id": admin_id, "message_id": msg.message_id, "is_caption": False})
+        except (Forbidden, BadRequest, TelegramError) as exc:
+            LOGGER.error("Could not notify admin %s of MEXC internal transfer: %s", admin_id, exc)
 
     if admin_messages:
         await db.submissions.update_one(
@@ -3191,21 +3584,136 @@ async def complete_payment_verification(
     )
 
     if service == "private":
+        if updated_sub.get("consent_reference"):
+            from pawns_bot.investment import activate_investor_record
+
+            inv_doc = await activate_investor_record(
+                db=db,
+                submission=updated_sub,
+                verified_by=admin_user.id if admin_user else "admin",
+            )
+            comm_str = inv_doc["commencement_date"].strftime("%Y-%m-%d")
+            mat_str = inv_doc["maturity_date"].strftime("%Y-%m-%d")
+            user_message = (
+                "🎉 <b>Payment Status: VERIFIED ✅ — INVESTMENT ACTIVATED</b>\n"
+                "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+                f"<b>Investor ID:</b> <code>{html.escape(inv_doc['investor_id'])}</code>\n"
+                f"<b>Principal:</b> ${html.escape(str(inv_doc['amount']))} {html.escape(updated_sub.get('currency', 'USDT'))}\n"
+                f"<b>Reference:</b> <code>{reference}</code>\n"
+                f"<b>Commencement Date:</b> {comm_str}\n"
+                f"<b>Maturity Date:</b> {mat_str} (3 months)\n"
+                f"<b>Performance Objective:</b> 200% <i>(not guaranteed; 45% max drawdown)</i>\n\n"
+                "Your unique Investor ID and dates have been recorded on your /profile. "
+                "Biweekly performance reports and your final maturity statement will be delivered right here."
+            )
+            keyboard = InlineKeyboardMarkup(
+                [
+                    [InlineKeyboardButton("💼 Open Investor Hub", callback_data="service:private")],
+                    [InlineKeyboardButton("👤 View My Profile", callback_data="profile:view")],
+                ]
+            )
+        else:
+            user_message = (
+                f"🎉 <b>Payment Status: VERIFIED ✅</b>\n"
+                "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+                f"Your investment payment of <b>${html.escape(str(updated_sub.get('amount', '')))} "
+                f"{html.escape(updated_sub.get('currency', ''))}</b> for <b>{html.escape(service_name)}</b> "
+                f"(Ref: <code>{reference}</code>) has been confirmed!\n\n"
+                "👉 <b>Next Step — Complete Investor Onboarding:</b>\n"
+                "Please tap below to confirm your investor details and receive your portal access."
+            )
+            keyboard = InlineKeyboardMarkup(
+                [
+                    [InlineKeyboardButton("📝 Complete Onboarding", callback_data=f"onboard_start:{reference}")],
+                    [InlineKeyboardButton("⬅️ Main Menu", callback_data="menu")],
+                ]
+            )
+    elif service == "academy":
+        from pawns_bot.academy import activate_academy_student, get_academy_books_link
+        from pawns_bot.access_manager import provision_room_links_for_service
+
+        room_links = await provision_room_links_for_service(context, "academy", reference)
+        acad_link = room_links.get("academy") or invite_link or await get_link(context, "academy_room")
+        enr = await activate_academy_student(
+            db=db,
+            telegram_id=updated_sub["telegram_id"],
+            full_name=updated_sub.get("full_name") or "",
+            username=updated_sub.get("telegram_username"),
+            payment_reference=reference,
+            invite_link=acad_link if is_http_url(acad_link) else None,
+            books_acknowledged=bool(updated_sub.get("books_acknowledged", True)),
+            activated_by=admin_user.id if admin_user else "admin",
+        )
+        books_url, has_books_store = await get_academy_books_link(context)
+        btns: list[list[InlineKeyboardButton]] = []
+        if is_http_url(acad_link):
+            btns.append([InlineKeyboardButton("🎓 Join PAWNS Academy Room", url=acad_link)])
+        if is_http_url(books_url):
+            book_lbl = "📚 Purchase Required PAWNS Books" if has_books_store else "📚 Order Required Books (Support)"
+            btns.append([InlineKeyboardButton(book_lbl, url=books_url)])
+        btns.append([InlineKeyboardButton("👤 View My Profile", callback_data="profile:view")])
+        btns.append([InlineKeyboardButton("⬅️ Main Menu", callback_data="menu")])
+
+        user_message = (
+            "🎓 <b>PAWNS ACADEMY — ADMISSION CONFIRMED ✅</b>\n"
+            "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+            f"Your Academy admission payment of <b>${html.escape(str(updated_sub.get('amount', '30')))}</b> "
+            f"(Ref: <code>{reference}</code>) has been verified!\n\n"
+            f"🆔 <b>Student Registration ID:</b> <code>{html.escape(enr['student_id'])}</code>\n"
+            f"🆔 <b>Member ID:</b> <code>{html.escape(enr['member_id'])}</code>\n\n"
+            "📚 <i>Reminder: Required PAWNS educational books are purchased separately via the button below.</i>"
+        )
+        keyboard = InlineKeyboardMarkup(btns)
+    elif service in ("signals_crypto", "signals_forex", "signals_complete"):
+        from pawns_bot.access_manager import ROOM_LABELS, provision_room_links_for_service
+        from pawns_bot.signals import activate_signal_subscription
+
+        duration_key = updated_sub.get("duration_key", "1m")
+        days = DURATION_DAYS.get(duration_key, 30)
+        room_links = await provision_room_links_for_service(context, service, reference)
+        sub_doc = await activate_signal_subscription(
+            db=db,
+            submission=updated_sub,
+            room_links=room_links,
+            fallback_invite_link=invite_link,
+            duration_days=days,
+        )
+        expires_at = sub_doc["expires_at"]
+
+        channel_buttons: list[list[InlineKeyboardButton]] = []
+        if room_links:
+            for rk, url in room_links.items():
+                if is_http_url(url):
+                    channel_buttons.append(
+                        [InlineKeyboardButton(f"🚀 Join {ROOM_LABELS.get(rk, rk.title())}", url=url)]
+                    )
+        else:
+            fallback_links = []
+            if service in ("signals_crypto", "signals_complete"):
+                cu = invite_link or await get_link(context, "crypto_signals_room") or await get_link(context, "pawns_channel")
+                if is_http_url(cu):
+                    fallback_links.append(("🚀 Join Crypto Signals Room", cu))
+            if service in ("signals_forex", "signals_complete"):
+                fu = (invite_link if service == "signals_forex" else None) or await get_link(context, "forex_signals_room") or await get_link(context, "pawns_channel")
+                if is_http_url(fu):
+                    fallback_links.append(("🚀 Join Forex Signals Room", fu))
+            for lbl, url in fallback_links:
+                channel_buttons.append([InlineKeyboardButton(lbl, url=url)])
+        channel_buttons.append([InlineKeyboardButton("👤 View My Profile", callback_data="profile:view")])
+        channel_buttons.append([InlineKeyboardButton("⬅️ Main Menu", callback_data="menu")])
+
+        upgrade_banner = "⬆️ <b>UPGRADE ACTIVATED — COMPLETE SIGNALS PACKAGE</b>\n" if updated_sub.get("is_upgrade") else ""
         user_message = (
             f"🎉 <b>Payment Status: VERIFIED ✅</b>\n"
             "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
-            f"Your investment payment of <b>${html.escape(str(updated_sub.get('amount', '')))} "
-            f"{html.escape(updated_sub.get('currency', ''))}</b> for <b>{html.escape(service_name)}</b> "
-            f"(Ref: <code>{reference}</code>) has been confirmed!\n\n"
-            "👉 <b>Next Step — Complete Investor Onboarding:</b>\n"
-            "Please tap below to confirm your investor details and receive your portal access."
+            f"{upgrade_banner}"
+            f"Your payment of <b>${html.escape(str(updated_sub.get('amount', '')))}</b> for "
+            f"<b>{html.escape(service_name)}</b> (Ref: <code>{reference}</code>) has been confirmed!\n\n"
+            f"<b>Active Until:</b> {expires_at.strftime('%Y-%m-%d %H:%M UTC')}\n\n"
+            "👉 Use the button(s) below to enter your signal room(s). "
+            "Your join request will be approved automatically upon verification of your active membership."
         )
-        keyboard = InlineKeyboardMarkup(
-            [
-                [InlineKeyboardButton("📝 Complete Onboarding", callback_data=f"onboard_start:{reference}")],
-                [InlineKeyboardButton("⬅️ Main Menu", callback_data="menu")],
-            ]
-        )
+        keyboard = InlineKeyboardMarkup(channel_buttons)
     else:
         duration_key = updated_sub.get("duration_key", "1m")
         days = DURATION_DAYS.get(duration_key, 30)
@@ -3314,6 +3822,38 @@ async def admin_review_verify_entry(update: Update, context: ContextTypes.DEFAUL
         if not success:
             await query.answer("Submission was already processed or is no longer pending.", show_alert=True)
         return ConversationHandler.END
+
+    # For Academy and new Signal services: if managed room chat IDs (or default room links) are configured,
+    # complete verification and auto-provision access immediately upon admin Verify click!
+    if service in ("academy", "signals_crypto", "signals_forex", "signals_complete"):
+        from pawns_bot.access_manager import get_room_chat_id, rooms_for_service
+
+        target_rooms = rooms_for_service(service)
+        configured_ids = [await get_room_chat_id(context, rk) for rk in target_rooms]
+        if all(cid is not None for cid in configured_ids) and configured_ids:
+            await query.answer("Verifying payment and activating room access automatically...")
+            success = await complete_payment_verification(
+                update=update,
+                context=context,
+                submission=submission,
+                invite_link=None,
+                orig_message=query.message,
+            )
+            if not success:
+                await query.answer("Submission was already processed or is no longer pending.", show_alert=True)
+            return ConversationHandler.END
+        if service == "academy":
+            await query.answer("Verifying Academy admission and issuing Student ID...")
+            success = await complete_payment_verification(
+                update=update,
+                context=context,
+                submission=submission,
+                invite_link=None,
+                orig_message=query.message,
+            )
+            if not success:
+                await query.answer("Submission was already processed or is no longer pending.", show_alert=True)
+            return ConversationHandler.END
 
     # For trading services (crypto, forex, synthetic), prompt admin for customer's one-time invite link
     await query.answer()
@@ -3502,7 +4042,16 @@ async def admin_review(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
             return
         await query.answer("Information request sent to user.")
         support_url = await get_link(context, "support")
-        if submission.get("payment_method") == "bingx_internal":
+        if submission.get("payment_method") == "mexc_internal":
+            req_text = (
+                "ℹ️ <b>PAWNS Payment Verification Notice</b>\n"
+                "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+                f"The verification desk requires additional information regarding your MEXC internal transfer for "
+                f"<b>{html.escape(submission.get('service_name', submission.get('service', '')))}</b> "
+                f"(Ref: <code>{reference}</code>).\n\n"
+                "Please double-check your MEXC Internal Transfer ID / receipt screenshot and contact PAWNS Support with the details."
+            )
+        elif submission.get("payment_method") == "bingx_internal":
             req_text = (
                 "ℹ️ <b>PAWNS Payment Verification Notice</b>\n"
                 "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
@@ -3785,15 +4334,22 @@ async def admin_panel_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     keyboard = InlineKeyboardMarkup(
         [
             [
-                InlineKeyboardButton("📊 Platform Stats", callback_data="admin:stats"),
+                InlineKeyboardButton("📊 Dashboard Overview", callback_data="admin:stats"),
                 InlineKeyboardButton("⏳ Pending Reviews", callback_data="admin:pending"),
             ],
             [
-                InlineKeyboardButton("⚙️ System Settings", callback_data="admin:settings_view"),
-                InlineKeyboardButton("👥 Manage Admins", callback_data="admin:manage"),
+                InlineKeyboardButton("💳 Payment History", callback_data="admin:payments:0"),
+                InlineKeyboardButton("💼 Investment Desk", callback_data="admin:investments"),
             ],
             [
+                InlineKeyboardButton("📥 CSV Reports (/report)", callback_data="admin:reports_menu"),
+                InlineKeyboardButton("⚙️ System Settings", callback_data="admin:settings_view"),
+            ],
+            [
+                InlineKeyboardButton("👥 Manage Admins", callback_data="admin:manage"),
                 InlineKeyboardButton("📢 New Announcement", callback_data="admin:announce"),
+            ],
+            [
                 InlineKeyboardButton("📋 Recent Audit Log", callback_data="admin:audit"),
             ],
             [
@@ -3804,19 +4360,19 @@ async def admin_panel_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     text = (
         "🛠 <b>PAWNS ADMIN CONTROL CENTER</b>\n"
         "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
-        "Welcome, Administrator! Select an operation below or send an administrative command.\n\n"
-        "<b>Available Admin Commands:</b>\n"
+        "Welcome, Administrator! Select a dashboard view below or use an admin command:\n\n"
+        "<b>Key Admin Commands:</b>\n"
+        "• <code>/stats</code> — Members, Academy, Signals, Affiliates &amp; recorded totals\n"
+        "• <code>/report</code> — Export CSV datasets (Members, Academy, Signals, Payments)\n"
+        "• <code>/override</code> — Manual override (grant/extend/revoke/affiliate/investor)\n"
+        "• <code>/toggleinvestment</code> — Enable/disable Investment onboarding gate\n"
+        "• <code>/investorreport</code> — Send biweekly/maturity report by Investor ID\n"
+        "• <code>/setroom &lt;academy|crypto|forex&gt; &lt;chat_id&gt;</code> — Set Telegram room ID\n"
         "• <code>/announcement</code> — Broadcast announcement to all users\n"
-        "• <code>/stats</code> — View live platform statistics\n"
-        "• <code>/admins</code> — List &amp; view authorized admins\n"
-        "• <code>/addadmin &lt;id&gt;</code> — Grant admin role\n"
-        "• <code>/removeadmin &lt;id&gt;</code> — Revoke admin role\n"
-        "• <code>/setwallet &lt;type&gt; &lt;addr&gt;</code> — Update payment wallet\n"
-        "• <code>/setfee &lt;service&gt; &lt;amt&gt;</code> — Update pricing\n"
-        "• <code>/setnairarate &lt;rate&gt;</code> — Update USD/NGN rate\n"
-        "• <code>/checkexpiry</code> — Check subscription expiries\n"
-        "• <code>/audit</code> — Inspect audit trail\n"
-        "• <code>/report</code> — Generate CSV export report"
+        "• <code>/setlink &lt;key&gt; &lt;url&gt;</code> — Update links (<code>academy_books</code>, <code>bingx</code>, etc.)\n"
+        "• <code>/setwallet</code> / <code>/setfee</code> / <code>/setnairarate</code> — Payment settings\n"
+        "• <code>/checkexpiry</code> — Run subscription expiry &amp; room revocation now\n"
+        "• <code>/audit</code> — Inspect audit trail"
     )
     if update.callback_query:
         await send_or_edit(update, text, keyboard)
@@ -4233,38 +4789,37 @@ async def admin_announcement_cancel(update: Update, context: ContextTypes.DEFAUL
 
 
 async def admin_stats(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    from pawns_bot.admin_dashboard import render_admin_stats_dashboard
+
+    await render_admin_stats_dashboard(update, context)
+
+
+async def admin_set_room(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Configure managed Telegram room chat IDs for automated access & expiry revocation."""
     if not await require_admin(update, context):
         return
+    args = context.args or []
+    if len(args) != 2 or args[0].lower() not in {"academy", "crypto", "forex"}:
+        await update.effective_message.reply_text(
+            "Usage: <code>/setroom &lt;academy|crypto|forex&gt; &lt;telegram_chat_id&gt;</code>\n\n"
+            "Example: <code>/setroom crypto -1001234567890</code>\n"
+            "<i>Note: The bot must be an Administrator in the room with Invite &amp; Ban permissions.</i>",
+            parse_mode=ParseMode.HTML,
+        )
+        return
+    room_key = args[0].lower()
+    raw_chat_id = args[1].strip()
+    try:
+        int(raw_chat_id)
+    except ValueError:
+        await update.effective_message.reply_text("❌ Telegram chat ID must be an integer (e.g., -1001234567890).")
+        return
     db = get_db(context)
-    users = await db.users.count_documents({})
-    paid_customers = await db.paid_users.count_documents({})
-    paid_referrals = await db.users.count_documents({"is_paid_referral": True})
-    pending = await db.submissions.count_documents({"payment_status": {"$in": ["PENDING", "Under Review"]}})
-    verified = await db.submissions.count_documents({"payment_status": {"$in": ["VERIFIED ✅", "Verified"]}})
-    rejected = await db.submissions.count_documents({"payment_status": {"$in": ["REJECTED", "Rejected"]}})
-    storage_desc = (
-        f"🟢 MongoDB Atlas (<code>{db.db.name}</code>)"
-        if not db.is_memory_mode and db.client
-        else "🔴 IN-MEMORY (RAM - NOT SAVED TO DB)"
+    await db.set_setting(f"room_chat_id_{room_key}", raw_chat_id, admin_id=update.effective_user.id)
+    await update.effective_message.reply_text(
+        f"✅ Managed room <b>{room_key.title()}</b> set to chat ID <code>{html.escape(raw_chat_id)}</code>.",
+        parse_mode=ParseMode.HTML,
     )
-    text = (
-        "📊 <b>PAWNS ADMIN STATS</b>\n"
-        "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
-        f"• <b>Storage:</b> {storage_desc}\n"
-        f"• <b>Registered Users:</b> {users}\n"
-        f"• <b>Paid Customers:</b> {paid_customers}\n"
-        f"• <b>Verified Paid Referrals:</b> {paid_referrals}\n"
-        f"• <b>Pending Review Payments:</b> {pending}\n"
-        f"• <b>Verified Payments:</b> {verified}\n"
-        f"• <b>Rejected Payments:</b> {rejected}"
-    )
-    keyboard = InlineKeyboardMarkup([
-        [InlineKeyboardButton("⬅️ Back to Admin Panel", callback_data="admin:menu")]
-    ]) if update.callback_query else None
-    if update.callback_query:
-        await send_or_edit(update, text, keyboard)
-    elif update.effective_message:
-        await update.effective_message.reply_text(text, reply_markup=keyboard, parse_mode=ParseMode.HTML)
 
 
 async def admin_settings_view(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -4427,13 +4982,22 @@ async def admin_set_fee(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
 
     if not context.args or len(context.args) != 2:
         await update.effective_message.reply_text(
-            "Usage: /setfee &lt;crypto|forex_live|forex_prop|synthetic&gt; &lt;amount&gt;",
+            "Usage: /setfee &lt;academy|signals_crypto|signals_forex|signals_complete|crypto|forex_live|forex_prop&gt; &lt;amount&gt;",
             parse_mode=ParseMode.HTML,
         )
         return
 
     svc, amount_str = context.args[0].lower(), context.args[1].strip().replace("$", "")
-    valid_keys = {"crypto", "forex_live", "forex_prop", "synthetic"}
+    valid_keys = {
+        "academy",
+        "signals_crypto",
+        "signals_forex",
+        "signals_complete",
+        "crypto",
+        "forex_live",
+        "forex_prop",
+        "synthetic",
+    }
     if svc not in valid_keys:
         await update.effective_message.reply_text(f"Service must be one of: {', '.join(valid_keys)}")
         return
@@ -4593,21 +5157,22 @@ async def run_subscription_expiry_check(application: Application) -> tuple[int, 
         warned_count += 1
 
         svc = sub.get("service")
-        if svc == "crypto":
+        if svc in {"signals_crypto", "signals_forex", "signals_complete"}:
+            renew_cb = f"signals:select:{svc}"
+        elif svc == "crypto":
             track = sub.get("track", "standard")
             renew_cb = f"cf_pay:{track}:1m"
         elif svc in {"forex_live", "forex_prop"}:
             forex_type = "live" if svc == "forex_live" else "prop"
             renew_cb = f"forex_pay:{forex_type}:1m"
         else:
-            renew_cb = "menu"
+            renew_cb = "service:signals"
 
-        keyboard = InlineKeyboardMarkup(
-            [
-                [InlineKeyboardButton("🔄 Renew Subscription", callback_data=renew_cb)],
-                [InlineKeyboardButton("⬅️ Main Menu", callback_data="menu")],
-            ]
-        )
+        kb_rows = [[InlineKeyboardButton("🔄 Renew Subscription", callback_data=renew_cb)]]
+        if svc in {"signals_crypto", "signals_forex"}:
+            kb_rows.append([InlineKeyboardButton("⬆️ Upgrade to Complete ($20/mo)", callback_data="signals:upgrade_complete", style="success")])
+        kb_rows.append([InlineKeyboardButton("⬅️ Main Menu", callback_data="menu")])
+        keyboard = InlineKeyboardMarkup(kb_rows)
         user_msg = (
             "⚠️ <b>SUBSCRIPTION EXPIRING SOON</b>\n"
             "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
@@ -4671,14 +5236,51 @@ async def run_subscription_expiry_check(application: Application) -> tuple[int, 
             )
         expired_count += 1
 
-        if svc == "crypto":
+        # Automated room access revocation when managed Telegram rooms are configured
+        from pawns_bot.access_manager import (
+            get_room_chat_id,
+            revoke_room_access,
+            rooms_for_service,
+            user_has_active_room_access,
+        )
+
+        revoked_rooms: list[str] = []
+        class _AppCtx:
+            def __init__(self, app):
+                self.application = app
+        app_ctx = _AppCtx(application)
+
+        for rk in (sub.get("rooms") or rooms_for_service(svc or "")):
+            # Never kick if the user still holds another active subscription granting this room (e.g. upgraded)
+            still_has = await user_has_active_room_access(db, sub["telegram_id"], rk)
+            if still_has:
+                continue
+            chat_id = await get_room_chat_id(app_ctx, rk)
+            if chat_id is not None:
+                ok, _ = await revoke_room_access(application.bot, chat_id, sub["telegram_id"])
+                if ok:
+                    revoked_rooms.append(rk)
+                    await db.audit.insert_one(
+                        {
+                            "action": "room_access_auto_revoked",
+                            "room": rk,
+                            "chat_id": chat_id,
+                            "telegram_id": sub["telegram_id"],
+                            "reference": sub.get("reference"),
+                            "created_at": now,
+                        }
+                    )
+
+        if svc in {"signals_crypto", "signals_forex", "signals_complete"}:
+            renew_cb = f"signals:select:{svc}"
+        elif svc == "crypto":
             track = sub.get("track", "standard")
             renew_cb = f"cf_pay:{track}:1m"
         elif svc in {"forex_live", "forex_prop"}:
             forex_type = "live" if svc == "forex_live" else "prop"
             renew_cb = f"forex_pay:{forex_type}:1m"
         else:
-            renew_cb = "menu"
+            renew_cb = "service:signals"
 
         keyboard = InlineKeyboardMarkup(
             [
@@ -4689,8 +5291,9 @@ async def run_subscription_expiry_check(application: Application) -> tuple[int, 
         user_msg = (
             "🔴 <b>SUBSCRIPTION EXPIRED</b>\n"
             "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
-            f"Your access to <b>{html.escape(svc_name)}</b> has expired.\n\n"
-            "To regain access to PAWNS VIP signals and channels, please renew your subscription below."
+            f"Your access to <b>{html.escape(svc_name)}</b> has expired"
+            + (" and your room access has been automatically revoked.\n\n" if revoked_rooms else ".\n\n")
+            + "To regain access to PAWNS VIP signals and rooms, please renew your subscription below."
         )
         try:
             await application.bot.send_message(
@@ -4702,16 +5305,22 @@ async def run_subscription_expiry_check(application: Application) -> tuple[int, 
         except TelegramError as exc:
             LOGGER.warning("Could not send expired notice to user %s: %s", sub["telegram_id"], exc)
 
+        revocation_note = (
+            f"✅ <b>Auto-Revoked From:</b> {', '.join(r.title() for r in revoked_rooms)}"
+            if revoked_rooms
+            else "⚠️ <b>Reminder to Admin:</b> Please remove this user from the private VIP channel / group if they do not renew."
+        )
         admin_msg = (
-            "🚨 <b>SUBSCRIPTION EXPIRED — ACTION REQUIRED</b>\n"
+            "🚨 <b>SUBSCRIPTION EXPIRED</b>\n"
             "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
             f"<b>User:</b> @{html.escape(sub.get('telegram_username') or 'N/A')}\n"
             f"<b>Telegram ID:</b> <code>{sub['telegram_id']}</code>\n"
             f"<b>Service:</b> {html.escape(svc_name)}\n"
             f"<b>Expired at:</b> {sub['expires_at'].strftime('%Y-%m-%d %H:%M UTC')}\n\n"
-            "⚠️ <b>Reminder to Admin:</b> Please remove this user from the private VIP channel / group if they do not renew."
+            f"{revocation_note}"
         )
-        for admin_id in settings.admin_chat_ids:
+        all_admin_ids = set(settings.admin_chat_ids) | set(application.bot_data.get("admin_ids") or set())
+        for admin_id in all_admin_ids:
             try:
                 await application.bot.send_message(
                     chat_id=admin_id,
@@ -5721,9 +6330,53 @@ def build_application(settings: Settings) -> Application:
     application.bot_data["db"] = db
     application.bot_data["admin_ids"] = set(settings.admin_chat_ids)
 
+    from pawns_bot.academy import academy_books_ack_start_payment, academy_enroll_start, show_academy
+    from pawns_bot.access_manager import handle_chat_join_request
+    from pawns_bot.admin_dashboard import (
+        admin_csv_export_callback,
+        admin_override_cmd,
+        admin_report_menu,
+    )
+    from pawns_bot.affiliate import (
+        AFFILIATE_PROOF_INPUT,
+        admin_affiliate_review,
+        affiliate_cancel,
+        affiliate_start,
+        receive_affiliate_proof,
+        show_affiliate_hub,
+    )
+    from pawns_bot.investment import (
+        INV_AGREEMENT,
+        INV_APP_AMOUNT,
+        INV_APP_FULL_NAME,
+        INV_KYC_DETAILS,
+        INV_REPORT_BODY_INPUT,
+        INV_REPORT_CONFIRM,
+        INV_REPORT_ID_INPUT,
+        INV_REPORT_TYPE_SELECT,
+        admin_investor_report_start,
+        admin_toggle_investment_callback,
+        admin_toggle_investment_cmd,
+        confirm_investor_report_send,
+        inv_apply_start,
+        inv_receive_amount,
+        inv_receive_consent,
+        inv_receive_full_name,
+        inv_receive_kyc_and_proceed_to_payment,
+        receive_investor_report_body,
+        receive_investor_report_id,
+        receive_investor_report_type,
+    )
+    from pawns_bot.profile import show_profile
+    from pawns_bot.signals import show_signals_menu, signals_select_start, signals_upgrade_start
+
     registration = ConversationHandler(
         entry_points=[
             CallbackQueryHandler(registration_start, pattern=r"^register:(private|crypto|forex_live|forex_prop|synthetic)$"),
+            CallbackQueryHandler(academy_books_ack_start_payment, pattern=r"^academy:books_ack$"),
+            CallbackQueryHandler(signals_select_start, pattern=r"^signals:select:(signals_crypto|signals_forex|signals_complete)$"),
+            CallbackQueryHandler(signals_upgrade_start, pattern=r"^signals:upgrade_complete$"),
+            CallbackQueryHandler(inv_apply_start, pattern=r"^inv_apply:start$"),
             CallbackQueryHandler(crypto_pay_start, pattern=r"^cf_pay:(bingx|standard):(1w|1m|3m|6m|12m)$"),
             CallbackQueryHandler(forex_pay_start, pattern=r"^forex_pay:(live|prop):(1w|1m|3m|6m|12m)$"),
             CallbackQueryHandler(onboard_start, pattern=r"^onboard_start:BM-\d{8}-[A-F0-9]{8}$"),
@@ -5738,17 +6391,27 @@ def build_application(settings: Settings) -> Application:
             ],
             DURATION: [CallbackQueryHandler(select_duration, pattern=r"^duration:(2m|3m|6m|12m)$")],
             CONSENT: [CallbackQueryHandler(receive_consent, pattern=r"^consent:(yes|no)$")],
+            INV_AGREEMENT: [CallbackQueryHandler(inv_receive_consent, pattern=r"^inv_consent:(accept|decline)$")],
+            INV_APP_FULL_NAME: [MessageHandler(filters.TEXT & ~filters.COMMAND, inv_receive_full_name)],
+            INV_APP_AMOUNT: [MessageHandler(filters.TEXT & ~filters.COMMAND, inv_receive_amount)],
+            INV_KYC_DETAILS: [MessageHandler(filters.TEXT & ~filters.COMMAND, inv_receive_kyc_and_proceed_to_payment)],
             SELECT_PAYMENT_METHOD: [CallbackQueryHandler(receive_payment_method, pattern=r"^paymethod:(crypto|naira)$")],
             PAYMENT_DETAILS: [
                 CallbackQueryHandler(
                     receive_payment_button,
-                    pattern=r"^pay:(confirm|confirm_bingx_final|submit_txid_instead|back_to_crypto|confirm_naira|cancel)$",
+                    pattern=r"^pay:(confirm|mexc_internal|confirm_bingx_final|submit_txid_instead|back_to_crypto|confirm_naira|cancel)$",
                 )
             ],
             AWAIT_TXID: [
                 MessageHandler(
                     filters.ALL & ~filters.COMMAND,
                     receive_txid,
+                )
+            ],
+            AWAIT_MEXC_PROOF: [
+                MessageHandler(
+                    filters.ALL & ~filters.COMMAND,
+                    receive_mexc_proof,
                 )
             ],
             AWAIT_NAIRA_RECEIPT: [
@@ -5766,6 +6429,48 @@ def build_application(settings: Settings) -> Application:
         name="registration",
     )
     application.add_handler(registration)
+
+    affiliate_conv = ConversationHandler(
+        entry_points=[
+            CallbackQueryHandler(affiliate_start, pattern=r"^aff:start:(academy|crypto|forex)$"),
+        ],
+        states={
+            AFFILIATE_PROOF_INPUT: [
+                CallbackQueryHandler(affiliate_cancel, pattern=r"^aff:cancel$"),
+                MessageHandler(filters.ALL & ~filters.COMMAND, receive_affiliate_proof),
+            ],
+        },
+        fallbacks=[
+            CommandHandler(["cancel", "menu", "start", "stop"], affiliate_cancel),
+            CallbackQueryHandler(affiliate_cancel, pattern=r"^aff:cancel$"),
+        ],
+        allow_reentry=True,
+        name="affiliate_proof",
+    )
+    application.add_handler(affiliate_conv)
+
+    investor_report_dispatch_conv = ConversationHandler(
+        entry_points=[
+            CommandHandler("investorreport", admin_investor_report_start),
+            CallbackQueryHandler(admin_investor_report_start, pattern=r"^admin:inv_report_start$"),
+        ],
+        states={
+            INV_REPORT_ID_INPUT: [MessageHandler(filters.TEXT & ~filters.COMMAND, receive_investor_report_id)],
+            INV_REPORT_TYPE_SELECT: [
+                CallbackQueryHandler(receive_investor_report_type, pattern=r"^invrep:(type:(biweekly|maturity|notice)|cancel)$")
+            ],
+            INV_REPORT_BODY_INPUT: [MessageHandler(filters.TEXT & ~filters.COMMAND, receive_investor_report_body)],
+            INV_REPORT_CONFIRM: [
+                CallbackQueryHandler(confirm_investor_report_send, pattern=r"^invrep:(confirm|cancel)$")
+            ],
+        },
+        fallbacks=[
+            CommandHandler(["cancel", "menu", "start", "stop"], cancel_registration),
+        ],
+        allow_reentry=True,
+        name="investor_report_dispatch",
+    )
+    application.add_handler(investor_report_dispatch_conv)
 
     bingx_uid_conv = ConversationHandler(
         entry_points=[
@@ -5875,10 +6580,13 @@ def build_application(settings: Settings) -> Application:
 
     application.add_handler(CommandHandler("start", start))
     application.add_handler(CommandHandler(["menu", "services", "cancel", "stop"], show_main_menu))
+    application.add_handler(CommandHandler("academy", show_academy))
+    application.add_handler(CommandHandler("signals", show_signals_menu))
+    application.add_handler(CommandHandler("affiliate", show_affiliate_hub))
+    application.add_handler(CommandHandler(["profile", "me"], show_profile))
     application.add_handler(CommandHandler("investment", show_private))
-    application.add_handler(CommandHandler("crypto", show_crypto))
-    application.add_handler(CommandHandler("forex", show_forex))
-    application.add_handler(CommandHandler("synthetic", show_synthetic))
+    application.add_handler(CommandHandler("crypto", show_signals_menu))
+    application.add_handler(CommandHandler("forex", show_signals_menu))
     application.add_handler(CommandHandler("referral", show_referral))
     application.add_handler(CommandHandler("support", show_support))
     application.add_handler(CommandHandler("terms", show_terms))
@@ -5888,6 +6596,10 @@ def build_application(settings: Settings) -> Application:
     # Admin commands
     application.add_handler(CommandHandler("stats", admin_stats))
     application.add_handler(CommandHandler(["admin", "panel"], admin_panel_menu))
+    application.add_handler(CommandHandler("report", admin_report_menu))
+    application.add_handler(CommandHandler("override", admin_override_cmd))
+    application.add_handler(CommandHandler("toggleinvestment", admin_toggle_investment_cmd))
+    application.add_handler(CommandHandler("setroom", admin_set_room))
     application.add_handler(CommandHandler("settings", admin_settings))
     application.add_handler(CommandHandler("admins", admin_list_admins))
     application.add_handler(CommandHandler("addadmin", admin_add_admin))
@@ -5905,9 +6617,31 @@ def build_application(settings: Settings) -> Application:
     application.add_handler(CommandHandler("addinvestmentprofit", admin_add_investment_profit))
     application.add_handler(CommandHandler(["paidusers", "customers"], admin_list_paid_users))
 
+    # Automated zero-leak Telegram room join-request approval
+    application.add_handler(ChatJoinRequestHandler(handle_chat_join_request))
+
     # Global tracking middleware: ensure every user who interacts with bot is upserted into users
     application.add_handler(TypeHandler(Update, track_all_users_middleware), group=-1)
 
+    application.add_handler(CallbackQueryHandler(academy_enroll_start, pattern=r"^academy:enroll$"))
+    application.add_handler(
+        CallbackQueryHandler(
+            admin_affiliate_review,
+            pattern=r"^admin:aff_(approve|reject):AFF-\d{8}-[A-F0-9]{8}$",
+        )
+    )
+    application.add_handler(
+        CallbackQueryHandler(
+            admin_toggle_investment_callback,
+            pattern=r"^admin:inv_toggle:(confirm_on|on|off|cancel)$",
+        )
+    )
+    application.add_handler(
+        CallbackQueryHandler(
+            admin_csv_export_callback,
+            pattern=r"^admin:csv:(members|academy|subscriptions|payments|affiliates|investments)$",
+        )
+    )
     application.add_handler(
         CallbackQueryHandler(
             admin_review,
@@ -5936,17 +6670,17 @@ def build_application(settings: Settings) -> Application:
     application.add_handler(
         CallbackQueryHandler(
             route_menu_callback,
-            pattern=r"^(menu|about|support|terms(:investment)?|referral(:tiers)?|service:.+|crypto:.+|forex_(live|prop):durations|inv:report|admin:(menu|stats|pending|settings_view|manage|audit))$",
+            pattern=r"^(menu|about|support|terms(:investment)?|referral(:tiers)?|profile:view|aff:hub|service:.+|crypto:.+|forex_(live|prop):durations|inv:report|admin:(menu|stats|pending|investments|reports_menu|inv_toggle:menu|payments:\d+|settings_view|manage|audit))$",
         )
     )
     application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, unknown_message))
     application.add_error_handler(error_handler)
 
     if application.job_queue:
-        FOUR_DAYS_SECONDS = 4 * 24 * 3600
+        ONE_HOUR_SECONDS = 3600
         application.job_queue.run_repeating(
             subscription_expiry_job,
-            interval=FOUR_DAYS_SECONDS,
+            interval=ONE_HOUR_SECONDS,
             first=60,
             name="subscription_expiry_check",
         )

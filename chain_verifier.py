@@ -89,19 +89,33 @@ async def verify_on_chain(
     network: str,
     expected_wallet: str,
     expected_amount: Decimal | None = None,
+    amount_tolerance: Decimal = Decimal("0"),
 ) -> ChainResult:
-    """Attempt an automated on-chain check via public explorer APIs or RPCs.
+    """Attempt an advisory on-chain check via public explorer APIs or RPCs.
 
-    Falls back to 'manual_review_needed' if public APIs time out or are rate-limited,
-    ensuring payments can always be reviewed by administrators.
+    Validates USDT token contract (when present in receipt/API payload),
+    recipient wallet, and expected minimum amount. Falls back to
+    'manual_review_needed' if public APIs time out or are rate-limited.
     """
     normalized = normalize_txid(txid, network)
     explorer_url = get_explorer_url(normalized, network)
     net_lower = network.lower()
 
     if "trc" in net_lower or "tron" in net_lower:
-        return await _verify_tron(normalized, expected_wallet, expected_amount, explorer_url)
-    return await _verify_bsc(normalized, expected_wallet, expected_amount, explorer_url)
+        return await _verify_tron(
+            normalized,
+            expected_wallet,
+            expected_amount,
+            explorer_url,
+            amount_tolerance=amount_tolerance,
+        )
+    return await _verify_bsc(
+        normalized,
+        expected_wallet,
+        expected_amount,
+        explorer_url,
+        amount_tolerance=amount_tolerance,
+    )
 
 
 async def _verify_bsc(
@@ -109,6 +123,7 @@ async def _verify_bsc(
     expected_wallet: str,
     expected_amount: Decimal | None,
     explorer_url: str,
+    amount_tolerance: Decimal = Decimal("0"),
 ) -> ChainResult:
     clean_txid = txid if txid.startswith("0x") else f"0x{txid}"
     expected_wallet_lower = expected_wallet.lower().strip()
@@ -153,6 +168,7 @@ async def _verify_bsc(
                 # topic[0] = 0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef
                 transfer_topic = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"
                 found_match = False
+                wrong_contract = False
                 detected_amt: Decimal | None = None
                 detected_recipient = ""
 
@@ -163,6 +179,10 @@ async def _verify_bsc(
                         to_hex = "0x" + topics[2][-40:].lower()
                         detected_recipient = to_hex
                         if to_hex == expected_wallet_lower:
+                            log_contract = (log.get("address") or "").lower().strip()
+                            if log_contract and log_contract != BSC_USDT_CONTRACT:
+                                wrong_contract = True
+                                continue
                             found_match = True
                             data_hex = log.get("data", "0x")
                             try:
@@ -173,12 +193,36 @@ async def _verify_bsc(
                                 pass
                             break
 
-                # Also check direct BNB transfer if 'to' matches
                 tx_to = (receipt.get("to") or "").lower()
-                if tx_to == expected_wallet_lower and not found_match:
-                    found_match = True
+                if wrong_contract and not found_match:
+                    return ChainResult(
+                        status="mismatch",
+                        details="Transaction sent a non-USDT token to the PAWNS wallet. Verify token contract on BscScan.",
+                        network="BSC / BEP20",
+                        txid=clean_txid,
+                        explorer_url=explorer_url,
+                        detected_to=expected_wallet,
+                    )
 
                 if found_match:
+                    if (
+                        expected_amount is not None
+                        and detected_amt is not None
+                        and detected_amt < (expected_amount - amount_tolerance)
+                    ):
+                        return ChainResult(
+                            status="mismatch",
+                            details=(
+                                f"Underpayment detected on BSC: received {detected_amt:.2f} USDT, "
+                                f"expected at least {expected_amount:.2f} USDT."
+                            ),
+                            network="BSC / BEP20",
+                            txid=clean_txid,
+                            explorer_url=explorer_url,
+                            detected_to=expected_wallet,
+                            detected_amount=str(detected_amt),
+                        )
+
                     details = "Transaction confirmed on BSC."
                     if detected_amt is not None:
                         details += f" Detected token amount: ~{detected_amt:.2f} USDT."
@@ -189,12 +233,12 @@ async def _verify_bsc(
                         txid=clean_txid,
                         explorer_url=explorer_url,
                         detected_to=expected_wallet,
-                        detected_amount=str(detected_amt) if detected_amt else None,
+                        detected_amount=str(detected_amt) if detected_amt is not None else None,
                     )
                 else:
                     return ChainResult(
                         status="mismatch",
-                        details=f"Transaction succeeded on BSC, but recipient ({detected_recipient or tx_to}) did not match PAWNS wallet.",
+                        details=f"Transaction succeeded on BSC, but USDT transfer recipient ({detected_recipient or tx_to}) did not match PAWNS wallet.",
                         network="BSC / BEP20",
                         txid=clean_txid,
                         explorer_url=explorer_url,
@@ -218,6 +262,7 @@ async def _verify_tron(
     expected_wallet: str,
     expected_amount: Decimal | None,
     explorer_url: str,
+    amount_tolerance: Decimal = Decimal("0"),
 ) -> ChainResult:
     # Query TronScan public API
     api_url = f"https://apilist.tronscanapi.com/api/transaction-info?hash={txid}"
@@ -249,12 +294,21 @@ async def _verify_tron(
                 # Check TRC20 transfer info
                 trc20_transfers = data.get("trc20TransferInfo", [])
                 match = False
+                wrong_contract = False
                 detected_amt: Decimal | None = None
                 recipient = ""
                 for transfer in trc20_transfers:
                     to_addr = transfer.get("to_address", "")
                     recipient = to_addr
                     if to_addr == expected_wallet:
+                        contract_addr = (
+                            transfer.get("contract_address")
+                            or (transfer.get("tokenInfo") or {}).get("tokenId")
+                            or ""
+                        ).strip()
+                        if contract_addr and contract_addr != TRON_USDT_CONTRACT:
+                            wrong_contract = True
+                            continue
                         match = True
                         try:
                             # USDT on TRC20 has 6 decimals
@@ -265,11 +319,37 @@ async def _verify_tron(
                             pass
                         break
 
-                if not match and data.get("toAddress") == expected_wallet:
-                    match = True
+                if wrong_contract and not match:
+                    return ChainResult(
+                        status="mismatch",
+                        details="TRON transfer sent a non-USDT token to the PAWNS wallet. Verify token contract on TronScan.",
+                        network="TRC20 / TRON",
+                        txid=txid,
+                        explorer_url=explorer_url,
+                        detected_to=expected_wallet,
+                    )
 
                 if match:
-                    details = "Transaction confirmed on TRON."
+                    if (
+                        expected_amount is not None
+                        and detected_amt is not None
+                        and detected_amt < (expected_amount - amount_tolerance)
+                    ):
+                        return ChainResult(
+                            status="mismatch",
+                            details=(
+                                f"Underpayment detected on TRON: received {detected_amt:.2f} USDT, "
+                                f"expected at least {expected_amount:.2f} USDT."
+                            ),
+                            network="TRC20 / TRON",
+                            txid=txid,
+                            explorer_url=explorer_url,
+                            confirmations=1 if confirmed else 0,
+                            detected_to=expected_wallet,
+                            detected_amount=str(detected_amt),
+                        )
+
+                    details = "Transaction confirmed on TRON." if confirmed else "Transaction seen on TRON (awaiting final confirmation)."
                     if detected_amt is not None:
                         details += f" Detected TRC20 USDT: {detected_amt:.2f}."
                     return ChainResult(
@@ -280,12 +360,12 @@ async def _verify_tron(
                         explorer_url=explorer_url,
                         confirmations=1 if confirmed else 0,
                         detected_to=expected_wallet,
-                        detected_amount=str(detected_amt) if detected_amt else None,
+                        detected_amount=str(detected_amt) if detected_amt is not None else None,
                     )
                 else:
                     return ChainResult(
                         status="mismatch",
-                        details=f"Transaction succeeded on TRON, but destination ({recipient or data.get('toAddress')}) does not match PAWNS wallet.",
+                        details=f"Transaction succeeded on TRON, but USDT destination ({recipient or data.get('toAddress')}) does not match PAWNS wallet.",
                         network="TRC20 / TRON",
                         txid=txid,
                         explorer_url=explorer_url,
