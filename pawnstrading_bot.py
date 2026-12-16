@@ -115,7 +115,7 @@ LOGGER = logging.getLogger("PAWNS")
 
 # Standalone conversation states
 (BINGX_UID_INPUT,) = range(10, 11)
-(AWAIT_MEXC_PROOF,) = range(11, 12)
+(AWAIT_BINGX_INTERNAL_PROOF,) = range(11, 12)
 (INVESTOR_WITHDRAW_INPUT,) = range(20, 21)
 (INVESTOR_TERMINATE_INPUT,) = range(30, 31)
 (ADMIN_REPORT_INPUT,) = range(40, 41)
@@ -936,7 +936,7 @@ class Database:
             await self.investments.create_index("telegram_id")
             await self.investor_reports.create_index("reference", unique=True)
             await self.investor_reports.create_index("investor_id")
-            await self.submissions.create_index("mexc_transfer_id", sparse=True)
+            await self.submissions.create_index("bingx_transfer_id", sparse=True)
             LOGGER.info("Connected to MongoDB successfully; database indexes ready")
 
             # Populate paid_users from verified submissions
@@ -1310,7 +1310,7 @@ def render_crypto_payment_screen(
         )
     buttons = [
         [InlineKeyboardButton("💳 I've Made Payment (Submit TXID)", callback_data="pay:confirm")],
-        [InlineKeyboardButton("🏦 MEXC User? Submit Internal Transfer ID / Receipt", callback_data="pay:mexc_internal")],
+        [InlineKeyboardButton("🏦 BingX User? Submit Internal Transfer ID / Receipt", callback_data="pay:bingx_internal")],
         [InlineKeyboardButton("📋 Copy Wallet Address", copy_text=CopyTextButton(text=payment_info["wallet"]))],
         [InlineKeyboardButton("❌ Cancel", callback_data="pay:cancel")],
     ]
@@ -2434,7 +2434,7 @@ async def prompt_payment_method(update: Update, context: ContextTypes.DEFAULT_TY
             await update.effective_message.reply_text(text, parse_mode=ParseMode.HTML, reply_markup=keyboard)
         return SELECT_PAYMENT_METHOD
     else:
-        # Private investment and Crypto Signals use Crypto (USDT / MEXC Internal)
+        # Private investment and Crypto Signals use Crypto (USDT / BingX Internal)
         registration["payment_method"] = "crypto"
         text, keyboard = render_crypto_payment_screen(payment_info, track=track)
         if update.callback_query:
@@ -2646,20 +2646,20 @@ async def receive_payment_button(update: Update, context: ContextTypes.DEFAULT_T
         context.user_data.pop("registration", None)
         return ConversationHandler.END
 
-    if data == "pay:mexc_internal":
+    if data == "pay:bingx_internal":
         registration = context.user_data.get("registration", {})
         payment_info = registration.get("payment_info", {})
         await query.edit_message_text(
-            "🏦 <b>MEXC INTERNAL TRANSFER SUBMISSION</b>\n"
+            "🏦 <b>BINGX INTERNAL TRANSFER SUBMISSION</b>\n"
             "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
             f"<b>Service:</b> {html.escape(payment_info.get('service_name', 'PAWNS Service'))}\n"
             f"<b>Amount:</b> ${html.escape(str(payment_info.get('amount', '')))} USD\n\n"
-            "💡 <i>Transfers sent from a MEXC account to our MEXC deposit address are processed internally and do not produce an on-chain TXID.</i>\n\n"
-            "Please send your <b>MEXC Internal Transfer ID</b> (as text) and/or upload a <b>screenshot photo of your completed MEXC transfer receipt</b> (you can include the Transfer ID in the photo caption).\n\n"
+            "💡 <i>Transfers sent from a BingX account to our BingX deposit address are processed internally and do not produce an on-chain TXID.</i>\n\n"
+            "Please send your <b>BingX Internal Transfer ID</b> (as text) and/or upload a <b>screenshot photo of your completed BingX transfer receipt</b> (you can include the Transfer ID in the photo caption).\n\n"
             "⚠️ <i>Do not send passwords, seed phrases, or 2FA codes. Send /cancel to return to the menu.</i>",
             parse_mode=ParseMode.HTML,
         )
-        return AWAIT_MEXC_PROOF
+        return AWAIT_BINGX_INTERNAL_PROOF
 
     if data == "pay:confirm_naira":
         registration = context.user_data.get("registration", {})
@@ -2678,8 +2678,8 @@ async def receive_payment_button(update: Update, context: ContextTypes.DEFAULT_T
     return PAYMENT_DETAILS
 
 
-async def receive_mexc_proof(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
-    """Handle MEXC internal transfer submissions (Transfer ID text and/or screenshot receipt)."""
+async def receive_bingx_internal_proof(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    """Handle BingX internal transfer submissions (Transfer ID text and/or screenshot receipt)."""
     message = update.effective_message
     registration = context.user_data.get("registration")
     if not registration or "payment_info" not in registration:
@@ -2690,9 +2690,9 @@ async def receive_mexc_proof(update: Update, context: ContextTypes.DEFAULT_TYPE)
     if raw_text and FORBIDDEN_SECRET_RE.search(raw_text):
         await message.reply_text(
             "⚠️ Security Notice: Do not send passwords, seed phrases, private keys, or 2FA codes. "
-            "Send only your MEXC Internal Transfer ID or transfer receipt screenshot."
+            "Send only your BingX Internal Transfer ID or transfer receipt screenshot."
         )
-        return AWAIT_MEXC_PROOF
+        return AWAIT_BINGX_INTERNAL_PROOF
 
     file_id: str | None = None
     file_type: str | None = None
@@ -2705,30 +2705,30 @@ async def receive_mexc_proof(update: Update, context: ContextTypes.DEFAULT_TYPE)
 
     if not raw_text and not file_id:
         await message.reply_text(
-            "❌ Please send your MEXC Internal Transfer ID as text, or upload a screenshot photo/document of your MEXC transfer receipt."
+            "❌ Please send your BingX Internal Transfer ID as text, or upload a screenshot photo/document of your BingX transfer receipt."
         )
-        return AWAIT_MEXC_PROOF
+        return AWAIT_BINGX_INTERNAL_PROOF
 
     if raw_text and not file_id and len(raw_text) < 4:
-        await message.reply_text("❌ Transfer ID looks too short. Please enter your full MEXC Internal Transfer ID or attach a screenshot.")
-        return AWAIT_MEXC_PROOF
+        await message.reply_text("❌ Transfer ID looks too short. Please enter your full BingX Internal Transfer ID or attach a screenshot.")
+        return AWAIT_BINGX_INTERNAL_PROOF
 
     db = get_db(context)
-    mexc_transfer_id = clip(raw_text, 120) if raw_text else ""
-    if mexc_transfer_id:
+    bingx_transfer_id = clip(raw_text, 120) if raw_text else ""
+    if bingx_transfer_id:
         dup = await db.submissions.find_one(
             {
-                "mexc_transfer_id": mexc_transfer_id,
+                "bingx_transfer_id": bingx_transfer_id,
                 "payment_status": {"$in": ["PENDING", "VERIFIED ✅", "Verified"]},
             }
         )
         if dup:
             await message.reply_text(
-                "⚠️ This MEXC Internal Transfer ID has already been submitted. "
+                "⚠️ This BingX Internal Transfer ID has already been submitted. "
                 "Please await administrator verification or contact support.",
                 reply_markup=main_menu_keyboard(is_admin_user=is_admin_user(update.effective_user.id, context)),
             )
-            return AWAIT_MEXC_PROOF
+            return AWAIT_BINGX_INTERNAL_PROOF
 
     user = update.effective_user
     payment_info = registration["payment_info"]
@@ -2750,20 +2750,19 @@ async def receive_mexc_proof(update: Update, context: ContextTypes.DEFAULT_TYPE)
         "upgrade_from_service": registration.get("upgrade_from_service"),
         "preserve_expires_at": registration.get("preserve_expires_at"),
         "consent_reference": registration.get("consent_reference"),
-        "books_acknowledged": bool(registration.get("books_acknowledged", False)),
         "amount": str(payment_info["amount"]),
         "currency": payment_info.get("currency", "USDT"),
-        "network": f"MEXC Internal ({payment_info.get('network', 'USDT')})",
+        "network": f"BingX Internal ({payment_info.get('network', 'USDT')})",
         "wallet_address": payment_info["wallet"],
-        "txid": f"MEXC_INTERNAL:{mexc_transfer_id}" if mexc_transfer_id else "MEXC_INTERNAL_RECEIPT",
-        "mexc_transfer_id": mexc_transfer_id,
+        "txid": f"BINGX_INTERNAL:{bingx_transfer_id}" if bingx_transfer_id else "BINGX_INTERNAL_RECEIPT",
+        "bingx_transfer_id": bingx_transfer_id,
         "receipt_file_id": file_id,
         "receipt_file_type": file_type,
-        "payment_method": "mexc_internal",
+        "payment_method": "bingx_internal_proof",
         "explorer_url": "",
         "chain_verification": {
             "status": "internal_transfer",
-            "details": "MEXC Internal Transfer (No On-Chain Hash — verify in MEXC deposit history)",
+            "details": "BingX Internal Transfer (No On-Chain Hash — verify in BingX deposit history)",
             "checked_at": now,
         },
         "selected_plan": {
@@ -2797,7 +2796,7 @@ async def receive_mexc_proof(update: Update, context: ContextTypes.DEFAULT_TYPE)
         },
     )
     await db.audit.insert_one(
-        {"action": "mexc_internal_payment_submitted", "reference": reference, "telegram_id": user.id, "created_at": now}
+        {"action": "bingx_internal_proof_submitted", "reference": reference, "telegram_id": user.id, "created_at": now}
     )
 
     await message.reply_text(
@@ -2806,16 +2805,16 @@ async def receive_mexc_proof(update: Update, context: ContextTypes.DEFAULT_TYPE)
         f"<b>Reference:</b> <code>{reference}</code>\n"
         f"<b>Service:</b> {html.escape(payment_info['service_name'])}\n"
         f"<b>Amount:</b> ${html.escape(str(payment_info['amount']))} USD\n"
-        "<b>Method:</b> MEXC Internal Transfer\n"
-        + (f"<b>Transfer ID:</b> <code>{html.escape(mexc_transfer_id)}</code>\n" if mexc_transfer_id else "")
+        "<b>Method:</b> BingX Internal Transfer\n"
+        + (f"<b>Transfer ID:</b> <code>{html.escape(bingx_transfer_id)}</code>\n" if bingx_transfer_id else "")
         + ("<b>Receipt Attached:</b> Yes ✅\n" if file_id else "")
-        + "\nYour MEXC internal transfer proof has been sent to our administrators. "
+        + "\nYour BingX internal transfer proof has been sent to our administrators. "
         "Once verified, your access will be activated automatically.",
         parse_mode=ParseMode.HTML,
         reply_markup=main_menu_keyboard(is_admin_user=is_admin_user(user.id, context)),
     )
 
-    await notify_admins_mexc(context, submission)
+    await notify_admins_bingx_internal(context, submission)
     context.user_data.pop("registration", None)
     return ConversationHandler.END
 
@@ -3100,10 +3099,10 @@ def admin_submission_text(submission: dict[str, Any]) -> str:
             f"<b>Onboarding Status:</b> {html.escape(submission.get('onboarding_status', 'Pending'))}"
         )
 
-    if submission.get("payment_method") == "mexc_internal":
-        mexc_id = submission.get("mexc_transfer_id") or "See attached receipt"
+    if submission.get("payment_method") == "bingx_internal_proof":
+        transfer_id = submission.get("bingx_transfer_id") or "See attached receipt"
         return (
-            "🏦 <b>PAWNS MEXC INTERNAL TRANSFER VERIFICATION REQUIRED</b>\n"
+            "🏦 <b>PAWNS BINGX INTERNAL TRANSFER VERIFICATION REQUIRED</b>\n"
             "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
             f"<b>Reference:</b> <code>{html.escape(submission['reference'])}</code>\n"
             f"<b>User:</b> {html.escape(submission.get('full_name', 'Unknown'))}\n"
@@ -3111,12 +3110,12 @@ def admin_submission_text(submission: dict[str, Any]) -> str:
             f"<b>Telegram ID:</b> <code>{submission['telegram_id']}</code>\n"
             f"<b>Service:</b> {html.escape(submission.get('service_name', submission.get('service', '')))}\n"
             f"<b>Amount:</b> ${html.escape(str(submission.get('amount', '')))} {html.escape(submission.get('currency', 'USDT'))}\n"
-            "<b>Payment Method:</b> MEXC Internal Transfer (No On-Chain Hash)\n"
-            f"<b>MEXC Transfer ID / Note:</b> <code>{html.escape(str(mexc_id))}</code>\n"
+            "<b>Payment Method:</b> BingX Internal Transfer (No On-Chain Hash)\n"
+            f"<b>BingX Transfer ID / Note:</b> <code>{html.escape(str(transfer_id))}</code>\n"
             f"<b>Destination Address:</b> <code>{html.escape(submission.get('wallet_address', ''))}</code>\n"
             + ("\n".join(plan_lines) + "\n" if plan_lines else "")
             + f"<b>Payment Status:</b> <b>{html.escape(submission.get('payment_status', 'PENDING'))}</b>\n\n"
-            "ℹ️ <i>Verify directly inside the PAWNS MEXC deposit history (internal transfers have no blockchain hash).</i>"
+            "ℹ️ <i>Verify directly inside the PAWNS BingX deposit history (internal transfers have no blockchain hash).</i>"
         )
 
     if submission.get("payment_method") == "bingx_internal":
@@ -3279,8 +3278,8 @@ async def notify_admins(context: ContextTypes.DEFAULT_TYPE, submission: dict[str
         )
 
 
-async def notify_admins_mexc(context: ContextTypes.DEFAULT_TYPE, submission: dict[str, Any]) -> None:
-    """Dispatch MEXC Internal Transfer verification cards (with photo/doc if provided) to all admins."""
+async def notify_admins_bingx_internal(context: ContextTypes.DEFAULT_TYPE, submission: dict[str, Any]) -> None:
+    """Dispatch BingX Internal Transfer verification cards (with photo/doc if provided) to all admins."""
     db = get_db(context)
     reference = submission["reference"]
     keyboard = make_admin_submission_keyboard(reference)
@@ -3319,7 +3318,7 @@ async def notify_admins_mexc(context: ContextTypes.DEFAULT_TYPE, submission: dic
                 )
                 admin_messages.append({"chat_id": admin_id, "message_id": msg.message_id, "is_caption": False})
         except (Forbidden, BadRequest, TelegramError) as exc:
-            LOGGER.error("Could not notify admin %s of MEXC internal transfer: %s", admin_id, exc)
+            LOGGER.error("Could not notify admin %s of BingX internal transfer: %s", admin_id, exc)
 
     if admin_messages:
         await db.submissions.update_one(
@@ -4035,14 +4034,14 @@ async def admin_review(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
             return
         await query.answer("Information request sent to user.")
         support_url = await get_link(context, "support")
-        if submission.get("payment_method") == "mexc_internal":
+        if submission.get("payment_method") == "bingx_internal_proof":
             req_text = (
                 "ℹ️ <b>PAWNS Payment Verification Notice</b>\n"
                 "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
-                f"The verification desk requires additional information regarding your MEXC internal transfer for "
+                f"The verification desk requires additional information regarding your BingX internal transfer for "
                 f"<b>{html.escape(submission.get('service_name', submission.get('service', '')))}</b> "
                 f"(Ref: <code>{reference}</code>).\n\n"
-                "Please double-check your MEXC Internal Transfer ID / receipt screenshot and contact PAWNS Support with the details."
+                "Please double-check your BingX Internal Transfer ID / receipt screenshot and contact PAWNS Support with the details."
             )
         elif submission.get("payment_method") == "bingx_internal":
             req_text = (
@@ -6392,7 +6391,7 @@ def build_application(settings: Settings) -> Application:
             PAYMENT_DETAILS: [
                 CallbackQueryHandler(
                     receive_payment_button,
-                    pattern=r"^pay:(confirm|mexc_internal|confirm_bingx_final|submit_txid_instead|back_to_crypto|confirm_naira|cancel)$",
+                    pattern=r"^pay:(confirm|bingx_internal|confirm_bingx_final|submit_txid_instead|back_to_crypto|confirm_naira|cancel)$",
                 )
             ],
             AWAIT_TXID: [
@@ -6401,10 +6400,10 @@ def build_application(settings: Settings) -> Application:
                     receive_txid,
                 )
             ],
-            AWAIT_MEXC_PROOF: [
+            AWAIT_BINGX_INTERNAL_PROOF: [
                 MessageHandler(
                     filters.ALL & ~filters.COMMAND,
-                    receive_mexc_proof,
+                    receive_bingx_internal_proof,
                 )
             ],
             AWAIT_NAIRA_RECEIPT: [

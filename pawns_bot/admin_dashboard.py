@@ -407,7 +407,7 @@ async def generate_csv_bytes(db: Any, dataset: str) -> tuple[str, bytes]:
                 p.get("currency", ""),
                 p.get("payment_method", ""),
                 p.get("payment_status", ""),
-                p.get("txid") or p.get("mexc_transfer_id") or "",
+                p.get("txid") or p.get("bingx_transfer_id") or "",
                 p.get("created_at", ""),
             ])
     elif dataset == "affiliates":

@@ -1,7 +1,7 @@
 """Comprehensive automated test suite for PAWNS Telegram Bot system updates:
 - Hardened chain_verifier.py (USDT contract + amount checks)
 - Security utilities (PII encryption at rest, legal document hashing)
-- MEXC internal transfer workaround & anti-replay
+- BingX internal transfer workaround & anti-replay
 - Unified admin-confirmed Affiliate system & /profile command
 - PAWNS Academy ($30, Student IDs, books link fallback to support)
 - PAWNS Signals ($10/$15/$20, Individual->Complete difference upgrades, renewal stacking)
@@ -22,7 +22,7 @@ from telegram.ext import ConversationHandler
 
 from chain_verifier import BSC_USDT_CONTRACT, TRON_USDT_CONTRACT, verify_on_chain
 from pawnstrading_bot import (
-    AWAIT_MEXC_PROOF,
+    AWAIT_BINGX_INTERNAL_PROOF,
     SELECT_PAYMENT_METHOD,
     Database,
     Settings,
@@ -31,7 +31,7 @@ from pawnstrading_bot import (
     complete_payment_verification,
     get_service_payment_info,
     main_menu_keyboard,
-    receive_mexc_proof,
+    receive_bingx_internal_proof,
     receive_payment_button,
     render_crypto_payment_screen,
     run_subscription_expiry_check,
@@ -227,54 +227,54 @@ class TestPAWNSSystemUpdate(unittest.IsolatedAsyncioTestCase):
         paid_doc = await self.db.paid_users.find_one({"telegram_id": 5001})
         self.assertEqual(len(paid_doc["payment_history"]), 1)
 
-    # 2. MEXC Internal Transfer Workaround
-    async def test_mexc_internal_transfer_flow_and_replay_block(self) -> None:
+    # 2. BingX Internal Transfer Workaround
+    async def test_bingx_internal_transfer_flow_and_replay_block(self) -> None:
         pay_info = await get_service_payment_info(self.context, "academy")
         text, markup = render_crypto_payment_screen(pay_info)
         cbs = [btn.callback_data for row in markup.inline_keyboard for btn in row if btn.callback_data]
-        self.assertIn("pay:mexc_internal", cbs)
+        self.assertIn("pay:bingx_internal", cbs)
 
         self.context.user_data["registration"] = {
             "service": "academy",
-            "full_name": "MEXC Student",
+            "full_name": "BingX Student",
             "duration_key": "lifetime",
             "payment_info": pay_info,
         }
 
-        # User clicks MEXC button
+        # User clicks BingX internal button
         q_update = MagicMock()
-        q_update.callback_query.data = "pay:mexc_internal"
+        q_update.callback_query.data = "pay:bingx_internal"
         q_update.callback_query.answer = AsyncMock()
         q_update.callback_query.edit_message_text = AsyncMock()
         state = await receive_payment_button(q_update, self.context)
-        self.assertEqual(state, AWAIT_MEXC_PROOF)
+        self.assertEqual(state, AWAIT_BINGX_INTERNAL_PROOF)
 
-        # User submits MEXC internal transfer ID + screenshot
+        # User submits BingX internal transfer ID + screenshot
         m_update = MagicMock()
         m_update.effective_user.id = 4001
-        m_update.effective_user.username = "mexc_trader"
-        m_update.effective_user.full_name = "MEXC Student"
+        m_update.effective_user.username = "bingx_trader"
+        m_update.effective_user.full_name = "BingX Student"
         m_update.effective_message.text = None
-        m_update.effective_message.caption = "MEXC-INT-88990011"
+        m_update.effective_message.caption = "BINGX-INT-88990011"
         m_update.effective_message.photo = [MagicMock(file_id="PHOTO_FILE_123")]
         m_update.effective_message.document = None
         m_update.effective_message.reply_text = AsyncMock()
 
-        end_state = await receive_mexc_proof(m_update, self.context)
+        end_state = await receive_bingx_internal_proof(m_update, self.context)
         self.assertEqual(end_state, ConversationHandler.END)
 
-        saved = await self.db.submissions.find_one({"mexc_transfer_id": "MEXC-INT-88990011"})
+        saved = await self.db.submissions.find_one({"bingx_transfer_id": "BINGX-INT-88990011"})
         self.assertIsNotNone(saved)
-        self.assertEqual(saved["payment_method"], "mexc_internal")
+        self.assertEqual(saved["payment_method"], "bingx_internal_proof")
         self.assertEqual(saved["receipt_file_id"], "PHOTO_FILE_123")
         card = admin_submission_text(saved)
-        self.assertIn("PAWNS MEXC INTERNAL TRANSFER VERIFICATION REQUIRED", card)
-        self.assertIn("MEXC-INT-88990011", card)
+        self.assertIn("PAWNS BINGX INTERNAL TRANSFER VERIFICATION REQUIRED", card)
+        self.assertIn("BINGX-INT-88990011", card)
 
-        # Replay with same MEXC Transfer ID is blocked
+        # Replay with same BingX Transfer ID is blocked
         self.context.user_data["registration"] = {"service": "academy", "payment_info": pay_info}
-        replay_state = await receive_mexc_proof(m_update, self.context)
-        self.assertEqual(replay_state, AWAIT_MEXC_PROOF)
+        replay_state = await receive_bingx_internal_proof(m_update, self.context)
+        self.assertEqual(replay_state, AWAIT_BINGX_INTERNAL_PROOF)
 
     # 3. Unified Admin-Confirmed Affiliate (Signals Only) + /profile
     async def test_affiliate_submission_admin_approval_and_profile(self) -> None:

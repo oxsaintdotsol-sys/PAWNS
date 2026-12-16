@@ -63,7 +63,7 @@ async def show_academy(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         "━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
         "Structured trading education, mentorship, and community access.\n\n"
         f"• <b>Admission Fee:</b> <b>${html.escape(str(fee_str))}</b> (one-time)\n"
-        "• <b>Payment Methods:</b> Crypto (USDT / MEXC Internal) or Naira Bank Transfer\n"
+        "• <b>Payment Methods:</b> Crypto (USDT / BingX Internal) or Naira Bank Transfer\n"
         "• <b>Unique Student ID:</b> Automatically generated upon admission confirmation"
     )
 
