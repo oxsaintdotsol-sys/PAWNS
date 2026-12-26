@@ -253,6 +253,7 @@ def get_trading_referral_tier(paid_count: int) -> tuple[Decimal, int, int | None
 
 LINK_SETTING_KEYS = {
     "bingx": "BINGX_URL",
+    "hfm": "HFM_URL",
     "academy_affiliate": "ACADEMY_AFFILIATE_URL",
     "academy_books": "ACADEMY_BOOKS_URL",
     "academy_room": "ACADEMY_ROOM_URL",
@@ -410,10 +411,10 @@ class Settings:
     naira_account_name: str = "PAWNS Trading Services"
     pawns_channel_url: str = "https://t.me/pawns_channel_placeholder"
     investor_portal_bot_url: str = "https://t.me/pawns_investor_bot_placeholder"
-    broker_1_name: str = "Exness"
-    broker_1_url: str = "https://example.com/exness-partner"
+    broker_1_name: str = "HFM"
+    broker_1_url: str = "https://www.hfm.com/sv/en/?refid=30611980"
     broker_2_name: str = "HFM (HotForex)"
-    broker_2_url: str = "https://example.com/hfm-partner"
+    broker_2_url: str = "https://www.hfm.com/sv/en/?refid=30611980"
     broker_3_name: str = "Deriv Forex"
     broker_3_url: str = "https://example.com/deriv-partner"
     prop_1_name: str = "Naira Trader"
@@ -502,10 +503,10 @@ class Settings:
         pawns_channel = os.getenv("PAWNS_CHANNEL_URL", "https://t.me/pawns_channel_placeholder").strip()
         investor_bot = os.getenv("INVESTOR_PORTAL_BOT_URL", "https://t.me/pawns_investor_bot_placeholder").strip()
 
-        broker_1_name = os.getenv("BROKER_1_NAME", "Exness").strip()
-        broker_1_url = os.getenv("BROKER_1_URL", "https://example.com/exness-partner").strip()
+        broker_1_name = os.getenv("BROKER_1_NAME", "HFM").strip()
+        broker_1_url = os.getenv("BROKER_1_URL", "https://www.hfm.com/sv/en/?refid=30611980").strip()
         broker_2_name = os.getenv("BROKER_2_NAME", "HFM (HotForex)").strip()
-        broker_2_url = os.getenv("BROKER_2_URL", "https://example.com/hfm-partner").strip()
+        broker_2_url = os.getenv("BROKER_2_URL", "https://www.hfm.com/sv/en/?refid=30611980").strip()
         broker_3_name = os.getenv("BROKER_3_NAME", "Deriv Forex").strip()
         broker_3_url = os.getenv("BROKER_3_URL", "https://example.com/deriv-partner").strip()
 
@@ -1540,6 +1541,11 @@ def configurable_link_button(label: str, url: str, missing_key: str) -> InlineKe
 async def get_link(context: ContextTypes.DEFAULT_TYPE, short_key: str) -> str:
     env_name = LINK_SETTING_KEYS[short_key]
     val = await get_db(context).get_setting(short_key, os.getenv(env_name, "").strip())
+    if short_key == "hfm":
+        cleaned = val.strip()
+        if not cleaned or "REPLACE_WITH" in cleaned or "placeholder" in cleaned or "example.com" in cleaned:
+            return "https://www.hfm.com/sv/en/?refid=30611980"
+        return cleaned
     if short_key == "support":
         cleaned = val.strip()
         if not cleaned or "REPLACE_WITH" in cleaned or "placeholder" in cleaned:
@@ -4361,7 +4367,7 @@ async def admin_panel_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         "• <code>/investorreport</code> — Send biweekly/maturity report by Investor ID\n"
         "• <code>/setroom &lt;academy|crypto|forex&gt; &lt;chat_id&gt;</code> — Set Telegram room ID\n"
         "• <code>/announcement</code> — Broadcast announcement to all users\n"
-        "• <code>/setlink &lt;key&gt; &lt;url&gt;</code> — Update links (<code>bingx</code>, <code>broker_1</code>, <code>support</code>, etc.)\n"
+        "• <code>/setlink &lt;key&gt; &lt;url&gt;</code> — Update links (<code>bingx</code>, <code>hfm</code>, <code>support</code>, etc.)\n"
         "• <code>/setwallet</code> / <code>/setfee</code> / <code>/setnairarate</code> — Payment settings\n"
         "• <code>/checkexpiry</code> — Run subscription expiry &amp; room revocation now\n"
         "• <code>/audit</code> — Inspect audit trail"

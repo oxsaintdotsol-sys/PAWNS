@@ -50,6 +50,7 @@ from pawns_bot.admin_dashboard import (
 )
 from pawns_bot.affiliate import (
     admin_affiliate_review,
+    affiliate_start,
     get_user_affiliate_status,
     receive_affiliate_proof,
 )
@@ -325,6 +326,18 @@ class TestPAWNSSystemUpdate(unittest.IsolatedAsyncioTestCase):
         self.assertIn("PWN-MEM-", prof_text)
         self.assertIn("Crypto:</b> ✅ Verified", prof_text)
         self.assertFalse(any("Affiliate" in lbl for lbl in prof_labels))
+
+        # Verify Forex affiliate screen shows ONLY HFM with the official referral URL
+        fx_upd = MagicMock()
+        fx_upd.callback_query.data = "aff:start:forex"
+        fx_upd.callback_query.answer = AsyncMock()
+        fx_upd.callback_query.edit_message_text = AsyncMock()
+        await affiliate_start(fx_upd, self.context)
+        fx_kb = fx_upd.callback_query.edit_message_text.call_args.kwargs["reply_markup"]
+        url_buttons = [btn for row in fx_kb.inline_keyboard for btn in row if btn.url]
+        self.assertEqual(len(url_buttons), 1)
+        self.assertIn("HFM", url_buttons[0].text)
+        self.assertEqual(url_buttons[0].url, "https://www.hfm.com/sv/en/?refid=30611980")
 
     # 4. PAWNS Academy ($30, Direct Payment Crypto+Naira, No Affiliate Gate, No Books Mention)
     async def test_academy_onboarding_direct_payment_and_student_id(self) -> None:

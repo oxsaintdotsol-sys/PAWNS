@@ -27,11 +27,11 @@ AFFILIATE_PARTNERS: dict[str, dict[str, Any]] = {
         "description": "Designated PAWNS crypto exchange affiliate link for Crypto Signals onboarding.",
     },
     "forex": {
-        "name": "PAWNS Forex Broker Partner",
-        "link_key": "broker_1",
-        "fallback_link_key": "broker_2",
+        "name": "PAWNS Forex Broker Partner (HFM)",
+        "link_key": "hfm",
+        "fallback_link_key": "hfm",
         "no_deposit_required": False,
-        "description": "Designated PAWNS forex broker affiliate link for Forex Signals onboarding.",
+        "description": "Designated PAWNS HFM forex broker affiliate link for Forex Signals onboarding.",
     },
 }
 
@@ -131,15 +131,9 @@ async def affiliate_start(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     partner = AFFILIATE_PARTNERS[partner_key]
     ref_link = await get_partner_referral_link(context, partner_key)
 
-    # Extra broker link option for Forex if broker_2 is configured
     extra_buttons: list[list[InlineKeyboardButton]] = []
     if bot_mod.is_http_url(ref_link):
         extra_buttons.append([InlineKeyboardButton(f"🔗 Open {partner['name']} Link", url=ref_link)])
-    if partner_key == "forex":
-        broker2_url = await bot_mod.get_link(context, "broker_2")
-        if bot_mod.is_http_url(broker2_url):
-            b2_name = bot_mod.get_settings(context).broker_2_name
-            extra_buttons.append([InlineKeyboardButton(f"🔗 Alternative Broker: {b2_name}", url=broker2_url)])
 
     extra_buttons.append([InlineKeyboardButton("⬅️ Cancel", callback_data="aff:cancel")])
 
